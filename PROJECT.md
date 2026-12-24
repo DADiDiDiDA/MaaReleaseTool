@@ -1,3 +1,165 @@
+# Maa 批量发布工具（MaaReleaseTool）· AI 接手须知与项目地图
+
+> 面向接手本项目的 AI / 新维护者。目标：5 分钟内建立系统模型、知道哪些约束不能破、改完怎么验证。
+> 用户视角见 [README.md](README.md)；源码仓库 [DADiDiDiDA/MaaReleaseTool](https://github.com/DADiDiDiDA/MaaReleaseTool)。
+> 版本口径：代码无独立版本号常量（以 git HEAD 为准），本文件不编造版本号。
+> 正文 §1–§9 为当前事实（权威）；文末「附录」保留原《PROJECT.md》全文与逐轮核查记录，
+> 章节编号沿用原版。附录与正文冲突时以正文与代码为准。
+
+---
+
+## 1. 30 秒看懂
+
+| 问题 | 答案 |
+| --- | --- |
+| 解决什么 | 批量管理 `D:\Automate\Git-Maawork` 下的 MaaFramework 项目：提交/推送、按提交数递增版本并发版、给流水线节点补 `post_delay` / `max_hit`、检查未使用图片、校验 `interface.json`、检查 Release 与云端版本状态。交互模型：**扫描 → 勾选 → 预览 → 执行** |
+| 不做什么 | 不做游戏日常检查或程序更新；加速站不支持 `git push`；不解析运行时拼接的图片资源路径；不校验 `[Anchor]` 锚点本身 |
+| 入口在哪 | `src/main.py`（仅调用 `maa_gui.run()`）；GUI `src/maa_gui.py:530 MainWindow`；核心 `src/maa_core.py`（纯逻辑，不依赖 GUI）；Token 加密 `src/secure_store.py`；网络加速 `src/netaccel.py`；主题 `src/theme.py` |
+| 关键风险 | 这是**会改写多个 git 仓库并推送/打 tag** 的工具：`preview_project()` 与 `dry=True` 必须严格只读；发版预检与失败回滚是硬约束，改代码前务必读 §4 |
+| 配置与日志 | `config.json` 与 `logs/YYYY-MM-DD.log` 位于 `APP_DIR`（exe 同目录；源码运行时项目根），见 `src/maa_gui.py:51` |
+
+## 2. 系统模型
+
+**分层与线程模型**：
+
+```
+用户操作（勾选项目、点按钮）
+  → MainWindow.on_xxx / _run(status, job)（src/maa_gui.py:1137）
+  → 后台线程执行 job()，只调用 maa_core 纯函数与 log 回调
+  → Bridge(QObject) 信号桥（log / refresh / preview）emit 回主线程
+  → 主线程 _on_log / _on_refresh / _on_preview 更新控件、写 logs/YYYY-MM-DD.log
+```
+
+- `maa_core.py` 不依赖 GUI：只接收 `log` 回调与 `dry` 开关，可独立测试。
+- 后台线程只 `emit`，不直接碰控件；`_closing` 标志阻止关闭期间的延迟信号触碰已销毁控件。
+- 单任务互斥 `running`；扫描期间再点刷新走 `_refresh_pending` 排队，`_on_done()` 后补跑。
+
+**核心数据流**：
+
+```
+find_projects(root, depth, exclude) → 每个子目录为一个项目（root 自身不作为项目）
+  ├─ project_status / unpushed_count / build_commit_message（git status --porcelain -uall）
+  ├─ read_version(interface.json) → calc_version(old, commits_since_tag)
+  ├─ release_tags()（git tag --merged HEAD，按版本号降序）→ 发版基线
+  ├─ remote_tags(mode) → cloud_version_status()（☁ 状态七类）
+  ├─ add_post_delay / add_max_hit_jumpback / find_unused_images / validate_interface
+  └─ check_release()（gh → GitHub API → github.com 网页通道三级级联）
+发版事务：预检（detached HEAD / tag 冲突 / 版本倒退 / 无远端）→ auto_commit → 写 version → commit → tag → push（含补推缺失 tag）
+```
+
+## 3. 模块职责表
+
+| 文件 | 职责 | 关键入口 |
+| --- | --- | --- |
+| `src/main.py` | 入口（仅 `maa_gui.run()`） | `:1`–`:6` |
+| `src/maa_gui.py` | PySide6 界面、自绘标题栏、项目列表与云端状态绘制、输出面板（预览/日志 自动切换）、线程调度、配置持久化、单实例、日志落盘与 7 天清理 | `DEFAULT_ROOT` `:46`、`WINDOW_TITLE` `:47`、`APP_DIR` `:51`、`LOG_DIR` `:55`、`cleanup_old_logs()` `:60`、`append_log_file()` `:76`、`acquire_single_instance()` `:118`、`Bridge` `:160`、`ProjectItemDelegate` `:311`、`MainWindow` `:530`、`_load_config()` `:626`、`_save_config()` `:710`、`_run()` `:1137`、`refresh_projects()` `:1170`、`on_release()` `:1469`、`on_preview()` `:1529`、`run()` `:1692` |
+| `src/maa_core.py` | 纯业务核心：git 封装与进程树超时、版本计算与读写、发版事务、commit 信息、流水线改写、图片/格式校验、Release 三通道、云端状态、镜像与网络模式 | `VERSION_RE` `:54`、`REF_KEYS` `:60`、`_run_tree()` `:108`、`_configured_proxy_keys()` `:141`、`git()` `:160`、`git_push()` `:213`、`find_projects()` `:288`、`project_status()` `:357`、`loads_relaxed()` `:458`、`_version_match()` `:531`、`_top_level_version_span()` `:582`、`read_version()` `:656`、`write_version()` `:665`、`calc_version()` `:686`、`release_tags()` `:720`、`remote_tags()` `:771`、`cloud_version_status()` `:807`、`build_commit_message()` `:930`、`push_project()` `:1055`、`release_project()` `:1098`、`resource_dirs()` `:1255`、`add_post_delay()` `:1420`、`collect_jumpback_refs()` `:1452`、`add_max_hit_jumpback()` `:1511`、`find_unused_images()` `:1573`、`validate_interface()` `:1663`、`check_release_web()` `:1805`、`check_release()` `:1887`、`preview_project()` `:2012` |
+| `src/secure_store.py` | Token 的 Windows DPAPI 加密/解密（`dpapi:v1:<base64>`，`UI_FORBIDDEN`） | `PREFIX` `:13`、`protect()` / `unprotect()` |
+| `src/netaccel.py` | 社区加速节点拉取与镜像测速（只读用途，不用于 push） | `fetch_community_nodes()`、`probe_mirrors()` |
+| `src/theme.py` | 明暗两套调色板与 QSS、spin 箭头素材选择 | `spin_up_src()` `:18`、`spin_down_src()` `:25` |
+| `src/backdrop.py` | 亚克力背景（壁纸模糊 → 叠主题色，缓存键含壁纸路径 + mtime） | `render()` |
+| `src/make_assets.py` / `src/build.bat` / `src/requirements.txt` | 素材生成（含 4 个 spin 箭头）/ 一键打包并复制 exe 到上级目录 / 依赖清单 | — |
+
+## 4. 关键不变量（改代码前必须看）
+
+| 不变量（一句话） | 代码位置 |
+| --- | --- |
+| `preview_project()` 与 `dry=True` 严格只读：不 commit、不改文件；有 tag 时把「待提交改动合并的 1 个提交」计入，无 tag 首次发版按 0 个提交计算 | `src/maa_core.py:1098 release_project()` / `:2012 preview_project()` |
+| 发版顺序「预检 → auto_commit → 写 version → commit → tag → push」；预检含 detached HEAD、tag 冲突、版本倒退、无远端且失败时不动工作区 | `src/maa_core.py:1098` |
+| 写版本号后 `add`/`commit` 失败必须把版本写回旧值并重新暂存；**绝不使用 `reset --hard`** | `src/maa_core.py:1098` |
+| 发版基线 `release_tags()` 只取 `--merged HEAD` 且按版本号降序；`_version_sort_key` 忽略 `+metadata`，预发布按 semver 逐段比较 | `src/maa_core.py:720` / `:743` |
+| 版本号只改数字主体（`末位 + 提交数`，满 9 进位，可选 `≥1.0.0`），后缀原样拼接；`VERSION_LINE_RE` + `_comment_spans()` 排除块注释内伪 version，按最小缩进/根对象深度定位顶层 version | `src/maa_core.py:686 calc_version()` / `:531 _version_match()` / `:582 _top_level_version_span()` |
+| 补推扫描当前分支历史上全部「本地有、远端缺失」的 `v*` tag；`remote_tags()` 返回 `[]`（无远端）/`None`（检查失败未知）/`list` 三态，未知时保守跳过 | `src/maa_core.py:771 remote_tags()` / `:1098` |
+| 网络模式三态（auto/direct/proxy）统一透传 git / gh / urllib / 社区节点 / 测速 / `remote_tags`；`use_proxy=False` 时清空环境代理并 `-c <配置代理键>=` 覆盖 `git config` | `src/maa_core.py:99 make_env()` / `:141` / `:160` / `:1791 _http_opener()` |
+| git/gh 网络命令超时必须走 `_run_tree()`（`communicate(timeout)` + `taskkill /T /F` 终止进程树），不可「先 wait 再读管道」（大输出死锁） | `src/maa_core.py:108 _run_tree()` |
+| 流水线改写保留 BOM、缩进（空格/Tab）、CRLF/LF、结尾换行与单行紧凑格式；含注释文件跳过并告警；`dry=True` 只读 | `src/maa_core.py:1339 pipeline_meta()` / `:1374 dump_pipeline()` / `:1420` / `:1511` |
+| JumpBack 引用收集覆盖 `REF_KEYS` 六个跳转字段，单值与数组归一，并同时识别 `"[JumpBack]名字"` 与 `{"name":"...","jump_back":true}` | `src/maa_core.py:60 REF_KEYS` / `:1452 collect_jumpback_refs()` |
+| `loads_relaxed()` 支持 `//`、`/* */` 注释与尾随逗号；尾随逗号清理只作用于字符串外（`_strip_trailing_commas()`），未闭合块注释直接报错 | `src/maa_core.py:418` / `:458` |
+| `resource_dirs()` 解析 `resource[].path` 并拒绝指向项目外的路径；先替换 `${PROJECT_DIR}` 再替换 `{PROJECT_DIR}` | `src/maa_core.py:1255` |
+| 未使用图片比对文件名（忽略大小写）带边界兜底，避免 `icon.png` / `new_icon.png` 子串误判 | `src/maa_core.py:1573 find_unused_images()` |
+| Release 三通道级联 `gh → API → 网页`，gh 传输层错误跳过 API；仅非空字符串 tag 算成功；网页通道 tag 正则收紧为 `[^"'<>\s?#]+` | `src/maa_core.py:1887 check_release()` / `:1805 check_release_web()` |
+| Token 只以 `dpapi:v1:<base64>` 存 `token_enc`；加密不可用只在内存使用、绝不退回明文；旧明文 `token` 启动时迁移并抹除 | `src/secure_store.py`、`src/maa_gui.py:634 _apply_config()` / `:710 _save_config()` |
+| 后台线程只 emit 信号，主线程 `_on_log` 统一写文件；`_closing` 抑制关闭期信号；单实例互斥体名绑定 `APP_DIR` 哈希且 `CreateMutexW` 前 `set_last_error(0)` | `src/maa_gui.py:118` / `:1112` / `:1137` |
+
+## 5. 常见坑（现象 → 原因 → 怎么避免）
+
+| 现象 | 原因 | 怎么避免 |
+| --- | --- | --- |
+| 「预览说要发版，实际报无远端」 | 预检遗漏远端检查 | 无远端时预览告警，推送/发版直接报错且不提交、不打 tag |
+| 版本号虚高 | 侧分支手工补打的高版本 tag 成为基线 | `release_tags()` 只取 `--merged HEAD` 并按版本号降序 |
+| 发版后本地 tag 一直没推上去 | 只看最高 tag、或 `ls-remote` 走代理与推送策略不一致 | 补推全量扫描 HEAD 可达缺失 tag，`remote_tags(mode=)` 与 `git_push(mode=)` 同策略 |
+| 选「直连」但仍走代理 | 环境变量只影响继承 env，git config 代理仍生效 | `_configured_proxy_keys()` 逐个 `-c <键>=` 空值覆盖 |
+| 设了超时仍等 20 多秒 | Windows 上 `subprocess.run(timeout=)` 只杀直接子进程，孙进程持有管道 | `_run_tree()` + `taskkill /T /F`，边读管道边等待 |
+| 紧凑 JSON 被展开成多行 / BOM 丢失 | 未按原文件元数据写回 | `pipeline_meta()` + `dump_pipeline()` 保真；紧凑文件按紧凑写回 |
+| 块注释里的伪 version 行被改 | 行首正则命中注释内容 | `_comment_spans()` / `_skip_ws_comments()` 注释感知 |
+| 含注释的 pipeline 改完丢注释 | 重写会丢注释 | 含注释文件跳过重写并给 `⚠️` 告警 |
+| `icon.png` 被 `new_icon.png` 引用却没报未使用 | 子串误判 | 带边界匹配 + 忽略大小写 |
+| 网页通道解析出 `v1.2.3">v1.2.3</a>` | 服务器 200 返回 HTML 正文，旧正则含 `>` | tag 正则收紧为 `[^"'<>\s?#]+` |
+| 「最新 Release：None」 | gh/API 返回 `{}`/`[]`/`null` 或空 tagName 被当成功 | 仅非空字符串 tag 算成功，否则回退下一通道 |
+| 预览完成后标签又跳回「运行日志」 | `on_preview()` 先 emit preview 后 emit 完成日志 | 先 `log("✅ 预览完成")` 再 emit preview |
+| 换壁纸后背景不刷新 | 背景缓存未失效 | 缓存键并入壁纸路径 + mtime |
+| 上次全屏退出，重启后记忆被冲掉 | 启动期 Token 迁移重写配置时窗口未 show，`isMaximized()` 恒 False | `_save_config()` 不可见时沿用 `_start_maximized` |
+
+## 6. 配置与状态文件
+
+`APP_DIR`（`src/maa_gui.py:51`）：exe 同目录（源码运行时为项目根目录）。
+
+| 文件 | 写方 / 读方 | 损坏或回落行为 |
+| --- | --- | --- |
+| `config.json` | `MainWindow._save_config()` 写、`_load_config()` 读 | 内容含 `root`、`depth`、`exclude`、`net`、`min_one`、`preview_release`、`theme_mode`、`geometry`、`maximized`、`token_enc`；500 ms 防抖（窗口几何 700 ms），`.json.tmp` + `os.replace` 原子替换，内容不变不写；损坏/非对象/无权限回默认字典，不阻塞启动 |
+| `logs/YYYY-MM-DD.log` | `_on_log()` 主线程统一追加 `[HH:MM:SS]` 前缀 | 写失败静默忽略；`cleanup_old_logs()` 删除 mtime 超过 `LOG_RETENTION_DAYS=7` 天的 `*.log`，启动与每天首次写日志各执行一次 |
+| `token_enc` 密文 | `secure_store.protect()` 写、`unprotect()` 读 | 损坏/换用户/换机器无法解密时提示重新填写；旧明文 `token` 启动时迁移并抹除；DPAPI 不可用仅内存有效 |
+
+## 7. 怎么扩展
+
+| 扩展点 | 固定接点 |
+| --- | --- |
+| 新增跳转字段 / JumpBack 写法 | `src/maa_core.py:60 REF_KEYS` + `:1452 collect_jumpback_refs()`；`validate_interface()` 与 `add_max_hit_jumpback()` 共用 |
+| 新增流水线批量规则 | `add_post_delay()` / `add_max_hit_jumpback()` 同构函数（`dry` 参数、原排版保真、幂等），GUI 在 `src/maa_gui.py:_build_ui()` 加按钮与 `on_xxx` |
+| 新增校验项 | `src/maa_core.py:1663 validate_interface()`，只读、逐项收集错误 |
+| 新增网络通道或模式 | `check_release()` 级联与 `mode` 三态（auto/direct/proxy），所有通道统一用 `_http_opener(use_proxy)` / `make_env(use_proxy)` |
+| 新增配置项 | `src/maa_gui.py:_apply_config()` 读 + `_save_config()` 写；缺省值须保证残缺配置仍可启动 |
+| 新增随包素材 | `src/build.bat` 与 `README.md` 手动命令的 `--add-data` 清单同步；配色 `accent_on` 变化时重跑 `src/make_assets.py` |
+
+## 8. 怎么验证
+
+```bat
+python -m py_compile src/*.py
+cd src
+build.bat
+```
+
+- 关键冒烟清单（原 §10）：14 个项目能列出且默认全选；单击/双击勾选只切换一次；**生成结果预览前后逐文件哈希一致（只读）**；设置 0.5 s 内写 `config.json`、重启恢复；最大化→关闭→重启仍最大化；Token 落盘仅 `token_enc`；单实例再启动唤起旧窗口。
+- 回归手法：临时 git 仓库（含裸仓库远端）覆盖发版事务/补推/预检/失败回滚；14 个真实项目只读预览对比哈希；`check_release` 三通道用 mock 注入异常；GUI 用离屏 `QT_QPA_PLATFORM=offscreen` 验证信号/配置/生命周期。
+- 部署：`build.bat` 打包后自动复制 `dist\MaaReleaseTool.exe` 到上级目录；旧 exe 先中断并移入回收站，再覆盖（用户部署约定）。
+
+## 9. 已知边界与未验证项
+
+**已知边界**：
+- 版本号支持 `x.y.z` 及 `-pre` / `+meta` 后缀；纯文本版本（如 `latest`）报错。
+- 加速站只读，不支持 `git push`；网络连 GitHub 写入本身不通时无法绕过。
+- 单实例互斥体按 `APP_DIR` 哈希区分：不同目录副本可同时运行，各写各的配置。
+- Token DPAPI 密文绑定当前 Windows 用户 + 机器；换用户/机器需重新填写。
+- 未使用图片只比对文件名文本（带边界、忽略大小写），不解析运行时拼接路径；同名图片在不同子目录按文件名去重。
+- 云端版本只统计 `vX.Y.Z[-后缀]` tag，按版本号语义取最新；无网络/超时/权限不足显示「查询失败」，不阻断本地操作。
+- 格式核对跳过 `[Anchor]` 等特殊引用，锚点本身不做存在性校验。
+- 紧凑 JSON 顶层 version 定位依赖 `loads_relaxed()` 能正确解析（极端重复顶层 version 键以解析结果为准）。
+
+**未验证 / 待验证（不要写成通过）**：
+- 本轮文档核对仅做代码与文档比对，未重新运行真实 14 项目端到端预览、真实 git push/发版或打包；历史轮次结论见附录 §12–§17，保留为当时实测记录。
+- 自动主题 `auto` 未接线（UI 不提供该选项），属未实现而非通过。
+
+---
+
+# 附录：原《PROJECT.md》全文与逐轮核查记录（原文保留）
+
+> 以下章节编号属于原始文档，与正文 §1–§9 无关。其中 §10「`--add-data` 三个素材文件」已被
+> `src/build.bat` 的 7 个素材（含 4 个 spin 箭头）取代；§12.2 提到的 `tag_on_remote()` 已在
+> 后续版本移除，改由 `remote_tags()` 全量扫描；早期轮次中的 `tag_on_remote` / `ok` 配色等
+> 描述均为当时记录。判断当前实现请以正文 §1–§9 与代码为准。
+
+---
+
 # PROJECT.md — Maa 批量发布工具
 
 > 面向维护者的设计说明。用户使用请看 [README.md](README.md)。
