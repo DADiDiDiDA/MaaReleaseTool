@@ -1487,7 +1487,11 @@ def collect_jumpback_refs(repo, log=_noop):
                 for item in items:
                     if isinstance(item, str):
                         if item.startswith("[JumpBack]"):
-                            refs.add(item[len("[JumpBack]"):])
+                            # 与 _ref_target 的匹配口径一致：截取前缀后 strip 空白，
+                            # 否则 "[JumpBack]  节点名"（前缀后带空格）会收集到带空格
+                            # 的名字，add_max_hit_jumpback 按该名匹配不到真实节点，
+                            # max_hit 被静默漏加。
+                            refs.add(item[len("[JumpBack]"):].strip())
                     elif isinstance(item, dict):
                         node = item.get("name")
                         if not isinstance(node, str) or not node:
@@ -1495,9 +1499,12 @@ def collect_jumpback_refs(repo, log=_noop):
                         # 对象形式 jump_back=true 等价于 [JumpBack] 前缀；
                         # 同时兼容 name 自身带前缀的写法
                         if item.get("jump_back") is True:
-                            refs.add(node[len("[JumpBack]"):] if node.startswith("[JumpBack]") else node)
+                            if node.startswith("[JumpBack]"):
+                                refs.add(node[len("[JumpBack]"):].strip())
+                            else:
+                                refs.add(node.strip())
                         elif node.startswith("[JumpBack]"):
-                            refs.add(node[len("[JumpBack]"):])
+                            refs.add(node[len("[JumpBack]"):].strip())
     return refs
 
 
@@ -1710,8 +1717,17 @@ def validate_interface(repo):
         problems.append(f"节点「{name}」的 {key} 引用了不存在的节点「{target}」")
 
     def check_override(po, where):
-        """检查 pipeline_override 的节点键是否存在。"""
+        """检查 pipeline_override 的节点键是否存在。
+
+        None（字段未定义，task/option case 未带 override）合法，直接跳过；
+        只有「字段存在但类型不是对象」才报错——字符串/列表/数字这类值在
+        MaaFramework 加载时会直接失败，旧实现静默 return 让带病配置
+        通过校验、运行期才暴露。
+        """
+        if po is None:
+            return
         if not isinstance(po, dict):
+            problems.append(f"{where} 不是对象（应为 节点名->配置 的映射）")
             return
         for node in po:
             if node not in nodes:
