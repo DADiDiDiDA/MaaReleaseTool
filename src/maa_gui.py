@@ -1278,6 +1278,15 @@ class MainWindow(QMainWindow):
                     counts[state] += 1
                 else:
                     counts["other"] += 1
+                # 逐项目云端核对明细落盘：项目名 + 状态 + 本地/云端版本 + 失败原因。
+                # 旧版只输出汇总数字，某项目处于 error/no_remote 等异常态时无法定位
+                # 是哪个项目、什么原因（如某次日志「失败 1」查不到对象）。
+                detail = cl.get("detail", "")
+                if state in ("same", "newer", "missing"):
+                    self.log(f"   ☁ {p.name}: {state}（本地 v{v}，云端 {cl.get('cloud') or '无'}）")
+                else:
+                    # no_tags / pending / no_remote / error / invalid：附上原因
+                    self.log(f"   ☁ {p.name}: {state}（本地 v{v}{'，' + detail if detail else ''}）")
                 row = {
                     "path": str(p), "name": p.name, "version": v,
                     "flags": flags, "changed": bool(flags),
