@@ -58,7 +58,7 @@ find_projects(root, depth, exclude) → 每个子目录为一个项目（root �
 | `src/netaccel.py` | 社区加速节点拉取与镜像测速（只读用途，不用于 push） | `fetch_community_nodes()`、`probe_mirrors()` |
 | `src/theme.py` | 明暗两套调色板与 QSS、spin 箭头素材选择 | `spin_up_src()` `:18`、`spin_down_src()` `:25` |
 | `src/backdrop.py` | 亚克力背景（壁纸模糊 → 叠主题色，缓存键含壁纸路径 + mtime） | `render()` |
-| `src/make_assets.py` / `src/build.bat` / `src/requirements.txt` | 素材生成（含 4 个 spin 箭头）/ 一键打包并复制 exe 到上级目录 / 依赖清单 | — |
+| `src/make_assets.py` / `src/build.bat` / `src/requirements.txt` | 素材生成（含 4 个 spin 箭头）/ 一键 onedir 打包并复制 exe + `_internal\` 到上级目录 / 依赖清单 | — |
 
 ## 4. 关键不变量（改代码前必须看）
 
@@ -99,6 +99,7 @@ find_projects(root, depth, exclude) → 每个子目录为一个项目（root �
 | 预览完成后标签又跳回「运行日志」 | `on_preview()` 先 emit preview 后 emit 完成日志 | 先 `log("✅ 预览完成")` 再 emit preview |
 | 换壁纸后背景不刷新 | 背景缓存未失效 | 缓存键并入壁纸路径 + mtime |
 | 上次全屏退出，重启后记忆被冲掉 | 启动期 Token 迁移重写配置时窗口未 show，`isMaximized()` 恒 False | `_save_config()` 不可见时沿用 `_start_maximized` |
+| 只复制了 `MaaReleaseTool.exe` 后双击起不来 / 图标缺失 | onedir 依赖同级 `_internal\`（DLL、PySide6、图标与 7 个素材都在其中） | 部署/迁移时 `MaaReleaseTool.exe` 与 `_internal\` 一起复制 |
 
 ## 6. 配置与状态文件
 
@@ -131,7 +132,7 @@ build.bat
 
 - 关键冒烟清单（原 §10）：14 个项目能列出且默认全选；单击/双击勾选只切换一次；**生成结果预览前后逐文件哈希一致（只读）**；设置 0.5 s 内写 `config.json`、重启恢复；最大化→关闭→重启仍最大化；Token 落盘仅 `token_enc`；单实例再启动唤起旧窗口。
 - 回归手法：临时 git 仓库（含裸仓库远端）覆盖发版事务/补推/预检/失败回滚；14 个真实项目只读预览对比哈希；`check_release` 三通道用 mock 注入异常；GUI 用离屏 `QT_QPA_PLATFORM=offscreen` 验证信号/配置/生命周期。
-- 部署：`build.bat` 打包后自动复制 `dist\MaaReleaseTool.exe` 到上级目录；旧 exe 先中断并移入回收站，再覆盖（用户部署约定）。
+- 部署：`build.bat` 打包（onedir）后自动把 `dist\MaaReleaseTool\MaaReleaseTool.exe` 与 `_internal\` 复制到上级目录；旧 exe 先中断并移入回收站，再覆盖（用户部署约定）；`MaaReleaseTool.exe` 与 `_internal\` 必须同级整体复制。
 
 ## 9. 已知边界与未验证项
 
@@ -144,9 +145,10 @@ build.bat
 - 云端版本只统计 `vX.Y.Z[-后缀]` tag，按版本号语义取最新；无网络/超时/权限不足显示「查询失败」，不阻断本地操作。
 - 格式核对跳过 `[Anchor]` 等特殊引用，锚点本身不做存在性校验。
 - 紧凑 JSON 顶层 version 定位依赖 `loads_relaxed()` 能正确解析（极端重复顶层 version 键以解析结果为准）。
+- **onedir 分发**：`MaaReleaseTool.exe` 必须与同级 `_internal\` 一起部署/移动，单独拷走 exe 不能运行；`APP_DIR` 取 exe 所在目录（不是 `_internal\`），`sys._MEIPASS` 指向 `_internal\`；未做代码签名与多版本 Windows 矩阵实测。
 
 **未验证 / 待验证（不要写成通过）**：
-- 本轮文档核对仅做代码与文档比对，未重新运行真实 14 项目端到端预览、真实 git push/发版或打包；历史轮次结论见附录 §12–§17，保留为当时实测记录。
+- 本轮 onedir 打包改造已完成 `build.bat` 构建、部署与启动冒烟（窗口存活 6 秒）；未重新运行真实 14 项目端到端预览与真实 git push/发版；历史轮次结论见附录 §12–§17，保留为当时实测记录。
 - 自动主题 `auto` 未接线（UI 不提供该选项），属未实现而非通过。
 
 ---

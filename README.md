@@ -13,7 +13,7 @@
 
 ## 一、快速开始
 
-1. 双击 `MaaReleaseTool.exe`（单文件 exe，首次启动需解压 2–3 秒）。
+1. 双击 `MaaReleaseTool.exe`（onedir 目录分发，须与同级 `_internal\` 一起使用；启动不再解压）。
 2. 确认「仓库根目录」，点 **刷新项目**。
 3. 项目列表**默认全选**；需要排除的条目点一下即可取消勾选。
 4. 先点 **生成结果预览**，确认「将要提交什么 / 版本怎么变 / 改哪些节点」。
@@ -209,11 +209,12 @@ cd src
 build.bat
 ```
 
-脚本会清理中间产物、按 `--onefile --windowed --icon app.ico` 打包，并把 exe 复制到上级目录。
+脚本会清理中间产物、按 `--windowed --icon app.ico --noupx --contents-directory _internal` 打包为 onedir 目录（`dist\MaaReleaseTool\` 下的 `MaaReleaseTool.exe` + `_internal\`），并把 exe 与 `_internal\` 一起复制到上级目录（旧 `_internal\` 会先清理）。
 手动等价命令：
 
 ```bat
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name MaaReleaseTool ^
+python -m PyInstaller --noconfirm --clean --windowed --noupx --contents-directory _internal ^
+  --name MaaReleaseTool ^
   --icon app.ico --add-data "app.ico;." ^
   --add-data "tick_dark.png;." --add-data "tick_light.png;." ^
   --add-data "spin_up_dark.png;." --add-data "spin_down_dark.png;." ^
@@ -229,6 +230,7 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed --name MaaRelease
 ```
 maa发布器/
 ├─ MaaReleaseTool.exe   打包产物（双击运行）
+├─ _internal\           运行库与素材（DLL / PySide6 / 7 个素材；须与 exe 同级）
 ├─ README.md            本手册
 ├─ PROJECT.md           设计说明（模块、算法、失败处理）
 ├─ config.json          自动保存的配置（运行时生成）
@@ -402,7 +404,8 @@ maa发布器/
 
 - **做什么 / 不做什么**：批量管理 MaaFramework 项目的提交、推送、发版、流水线维护与只读校验；不做游戏日常检查或程序更新；镜像加速站只读、不支持 `git push`。
 - **不能破的约束**：`preview_project()` 与 `dry=True` 严格只读；发版预检（detached HEAD / tag 冲突 / 版本倒退 / 无远端）在动仓库前执行；commit 失败把版本号写回旧值且绝不 `reset --hard`；发版基线只取 `--merged HEAD`；网络模式三态统一透传且「直连」覆盖 git config 代理；git/gh 超时按进程树终止；JSON 与流水线写回保留 BOM/缩进/换行/紧凑格式；Token 只存 DPAPI 密文。完整清单与代码位置见 [PROJECT.md](PROJECT.md) §4。
-- **改完怎么验证**：`python -m py_compile src/*.py`；临时 git 仓库覆盖发版事务与预检；14 个真实项目只读预览前后逐文件哈希一致；离屏 GUI 冒烟；`cd src && build.bat` 打包并核对 7 个 `--add-data` 素材。
+- **改完怎么验证**：`python -m py_compile src/*.py`；临时 git 仓库覆盖发版事务与预检；14 个真实项目只读预览前后逐文件哈希一致；离屏 GUI 冒烟；`cd src && build.bat` 打包（onedir，产出 exe + `_internal\`）并核对 7 个 `--add-data` 素材；部署时 `MaaReleaseTool.exe` 与 `_internal\` 同级整体复制。
 - **术语约定**：「发版基线」= `release_tags()` 取 `--merged HEAD` 的 tag；「补推」= 补推当前分支历史上本地有、远端缺失的 `v*` tag；「网络模式」= `auto` / `direct` / `proxy`；「云端状态」= `cloud_version_status()` 的 `same` / `newer` / `missing` / `no_tags` / `no_remote` / `error` / `invalid`。
 - **版本口径**：代码无独立版本号常量，以 git HEAD 为准；本文档不编造版本号。
+- **分发形态**：onedir 目录分发（`MaaReleaseTool.exe` + 同级 `_internal\`，DLL、PySide6 与 7 个素材都在其中）；`APP_DIR` 取 exe 所在目录，`sys._MEIPASS` 指向 `_internal\`，`config.json` / `logs\` 位置不变。
 - **文档与代码不一致时**：以当前代码为准修订文档并单列清单供维护者复核，不顺手改代码或版本号。

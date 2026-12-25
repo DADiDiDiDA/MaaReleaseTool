@@ -4,6 +4,7 @@ logs/
 
 # 构建产物
 MaaReleaseTool.exe
+_internal/
 src/build/
 src/dist/
 src/MaaReleaseTool.spec

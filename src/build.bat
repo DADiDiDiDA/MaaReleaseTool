@@ -13,8 +13,9 @@ if exist build rmdir /s /q build
 if exist dist rmdir /s /q dist
 if exist MaaReleaseTool.spec del /q MaaReleaseTool.spec
 
-echo === 开始打包 ===
-"%PY%" -m PyInstaller --noconfirm --clean --onefile --windowed ^
+echo === 开始打包（onedir 目录分发）===
+"%PY%" -m PyInstaller --noconfirm --clean --windowed --noupx ^
+  --contents-directory _internal ^
   --name MaaReleaseTool ^
   --icon app.ico ^
   --add-data "app.ico;." ^
@@ -31,9 +32,16 @@ if errorlevel 1 (
   exit /b 1
 )
 
-echo === 复制 exe 到上级目录 ===
-copy /y "dist\MaaReleaseTool.exe" "..\MaaReleaseTool.exe" >nul
+echo === 复制 exe 与 _internal 到上级目录 ===
+if exist "..\_internal" rmdir /s /q "..\_internal"
+copy /y "dist\MaaReleaseTool\MaaReleaseTool.exe" "..\MaaReleaseTool.exe" >nul
+xcopy /e /i /y "dist\MaaReleaseTool\_internal" "..\_internal" >nul
+if errorlevel 1 (
+  echo [!] 复制 _internal 失败
+  pause
+  exit /b 1
+)
 
 echo.
-echo 完成：%~dp0..\MaaReleaseTool.exe
+echo 完成：%~dp0..\MaaReleaseTool.exe（与 _internal\ 同目录）
 pause
