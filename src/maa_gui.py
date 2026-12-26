@@ -536,14 +536,16 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(ic)
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window | Qt.WindowMinMaxButtonsHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        # 默认尺寸按屏幕可用区域自适应（避免小屏/缩放下初始就超出屏幕）
+        # 默认尺寸按屏幕可用区域自适应（上限 1440×960，且不低于最小尺寸；
+        # 小屏/缩放下夹到可用区域，避免初始就超出屏幕）
         screen = QGuiApplication.primaryScreen()
         if screen is not None:
             av = screen.availableGeometry()
-            self.resize(max(1000, min(1340, av.width() - 100)),
-                        max(640, min(920, av.height() - 60)))
+            w = min(1440, max(980, av.width() - 100))
+            h = min(960, max(620, av.height() - 60))
+            self.resize(w, h)
         else:
-            self.resize(1180, 800)
+            self.resize(1440, 960)
         self.setMinimumSize(980, 620)
 
         self.config = self._load_config()
