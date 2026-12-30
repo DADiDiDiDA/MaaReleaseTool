@@ -234,6 +234,7 @@ maa发布器/
 ├─ README.md            本手册
 ├─ PROJECT.md           设计说明（模块、算法、失败处理）
 ├─ config.json          自动保存的配置（运行时生成）
+├─ logs/                按天分文件的运行日志（YYYY-MM-DD.log，启动即清理，最多保留 7 天）
 └─ src/                 源码
    ├─ main.py           入口
    ├─ maa_gui.py        界面与线程调度

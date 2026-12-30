@@ -16,7 +16,7 @@
 | 不做什么 | 不做游戏日常检查或程序更新；加速站不支持 `git push`；不解析运行时拼接的图片资源路径；不校验 `[Anchor]` 锚点本身 |
 | 入口在哪 | `src/main.py`（仅调用 `maa_gui.run()`）；GUI `src/maa_gui.py:530 MainWindow`；核心 `src/maa_core.py`（纯逻辑，不依赖 GUI）；Token 加密 `src/secure_store.py`；网络加速 `src/netaccel.py`；主题 `src/theme.py` |
 | 关键风险 | 这是**会改写多个 git 仓库并推送/打 tag** 的工具：`preview_project()` 与 `dry=True` 必须严格只读；发版预检与失败回滚是硬约束，改代码前务必读 §4 |
-| 配置与日志 | `config.json` 与 `logs/YYYY-MM-DD.log` 位于 `APP_DIR`（exe 同目录；源码运行时项目根），见 `src/maa_gui.py:51` |
+| 配置与日志 | `config.json` 与 `logs/YYYY-MM-DD.log` 位于 `APP_DIR`（exe 同目录；源码运行时项目根），见 `src/maa_gui.py:51`；运行日志按天分文件、启动即清理，**最多保留 7 天**（`cleanup_old_logs()` `src/maa_gui.py:60`） |
 
 ## 2. 系统模型
 
