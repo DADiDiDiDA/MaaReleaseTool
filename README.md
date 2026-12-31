@@ -8,6 +8,7 @@
 - 位置：`D:\玩机工具\maa发布器`
 - 运行：双击 `MaaReleaseTool.exe`
 - 设计说明（给维护者）：见 [PROJECT.md](PROJECT.md)
+- 更新记录（按轮次）：见 [update.md](update.md)
 
 ---
 
