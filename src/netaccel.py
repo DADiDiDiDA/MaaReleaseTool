@@ -17,9 +17,7 @@
 本模块只做「测速 + 选最快镜像 + 拉社区节点」，不改动 git 配置。
 """
 
-import json
 import re
-import socket
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor

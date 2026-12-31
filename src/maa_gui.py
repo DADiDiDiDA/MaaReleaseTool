@@ -958,7 +958,7 @@ class MainWindow(QMainWindow):
         inner.setObjectName("central")
         rv = QVBoxLayout(inner)
         rv.setContentsMargins(6, 0, 6, 0)
-        rv.setSpacing(5)
+        rv.setSpacing(6)
 
         def add_action(text, slot, obj="ghost", tip=""):
             b = make_btn(text, obj, None, tip)
@@ -998,7 +998,7 @@ class MainWindow(QMainWindow):
     def _section(self, text):
         lbl = QLabel(text)
         # 不写死颜色，随主题继承；字号小一号 + 半粗，作为分区标题
-        lbl.setStyleSheet("font-weight:600;font-size:12px;margin-top:2px;")
+        lbl.setStyleSheet("font-weight:600;font-size:12px;margin-top:8px;margin-bottom:2px;")
         return lbl
 
     def _show_output(self, idx):
