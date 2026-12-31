@@ -232,6 +232,34 @@ class ThemeState:
 THEME = ThemeState()
 
 
+def system_is_dark() -> bool:
+    """当前系统是否为深色模式（「跟随系统」用）。
+
+    优先读 Qt 的 colorScheme()（Windows 11 / Qt 6.5+ 会跟随系统主题）；
+    拿不到（Unknown）时回退注册表 AppsUseLightTheme；都失败按深色处理。
+    """
+    try:
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QGuiApplication
+        sh = QGuiApplication.styleHints()
+        cs = sh.colorScheme() if sh is not None else None
+        if cs == Qt.ColorScheme.Dark:
+            return True
+        if cs == Qt.ColorScheme.Light:
+            return False
+    except Exception:
+        pass
+    try:
+        import winreg
+        with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            v, _ = winreg.QueryValueEx(k, "AppsUseLightTheme")
+            return not bool(v)
+    except Exception:
+        return True
+
+
 def _px_radius(n: int) -> str:
     return f"{n}px"
 

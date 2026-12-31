@@ -28,11 +28,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QFontMetricsF, QGuiApplication, QIcon, QPainter, QPainterPath, QPen,
+    QAction, QActionGroup, QBrush, QColor, QFont, QFontMetricsF, QGuiApplication, QIcon,
+    QPainter, QPainterPath, QPen,
 )
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGroupBox, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
+    QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
     QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter,
     QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
@@ -41,7 +42,7 @@ import maa_core as C
 import netaccel as N
 import secure_store as SS
 from backdrop import BACKDROP
-from theme import THEME, build_qss, qc, rgba
+from theme import THEME, build_qss, qc, rgba, system_is_dark
 
 DEFAULT_ROOT = r"D:\Automate\Git-Maawork"
 WINDOW_TITLE = "Maa 批量发布工具"
@@ -277,7 +278,7 @@ class TitleBar(QWidget):
         lay.addWidget(title)
         lay.addStretch(1)
 
-        self.btn_theme = WinBtn("theme", "切换明暗", win)
+        self.btn_theme = WinBtn("theme", "切换明暗（跟随系统 / 浅色 / 深色）", win)
         self.btn_theme.clicked.connect(self.win.toggle_theme)
         lay.addWidget(self.btn_theme)
 
@@ -549,6 +550,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(980, 620)
 
         self.config = self._load_config()
+        THEME.set_system_dark(system_is_dark())
         THEME.set_mode(self.config.get("theme_mode", "dark"))
         THEME.set_blur(True)
 
@@ -588,6 +590,7 @@ class MainWindow(QMainWindow):
             self._save_config()
             self._token_migrate = False
             self.log("🔐 已将 Token 从明文迁移为系统加密存储")
+        self._init_theme_watch()
         QTimer.singleShot(60, self.refresh_projects)
 
     # ------------------------------------------------------------ 标题栏拖动
@@ -618,10 +621,57 @@ class MainWindow(QMainWindow):
             # 最大化/还原状态本身也是配置，及时落盘（无需等关闭）
             self._schedule_save()
 
-    def toggle_theme(self):
-        THEME.set_mode("light" if THEME.is_dark else "dark")
+    def set_theme_mode(self, mode: str):
+        """设置明暗模式：auto（跟随系统）/ light / dark。"""
+        THEME.set_system_dark(system_is_dark())
+        THEME.set_mode(mode)
         self.apply_theme()
         self._schedule_save()
+
+    def _init_theme_watch(self):
+        """「跟随系统」时监听系统明暗变化：优先 Qt 信号，另加 4 秒轮询兜底。"""
+        self._theme_timer = QTimer(self)
+        self._theme_timer.setInterval(4000)
+        self._theme_timer.timeout.connect(self._poll_system_theme)
+        self._theme_timer.start()
+        try:
+            sh = QGuiApplication.styleHints()
+            sig = getattr(sh, "colorSchemeChanged", None)
+            if sig is not None:
+                sig.connect(lambda *_: self._poll_system_theme())
+        except Exception:
+            pass
+
+    def _poll_system_theme(self):
+        if THEME.mode != "auto":
+            return
+        dark = system_is_dark()
+        if dark != THEME.system_dark:
+            THEME.set_system_dark(dark)
+            self.apply_theme()
+
+    def _build_theme_menu(self) -> QMenu:
+        """明暗模式菜单：跟随系统 / 浅色 / 深色（勾选当前项）。"""
+        menu = QMenu(self)
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+        for mode, label in (("auto", "跟随系统"), ("light", "浅色"), ("dark", "深色")):
+            act = QAction(label, menu)
+            act.setCheckable(True)
+            act.setChecked(THEME.mode == mode)
+            act.triggered.connect(lambda _checked=False, md=mode: self.set_theme_mode(md))
+            group.addAction(act)
+            menu.addAction(act)
+        return menu
+
+    def toggle_theme(self):
+        """点标题栏明暗按钮：弹出模式菜单（跟随系统 / 浅色 / 深色）。"""
+        tb = getattr(self, "titlebar", None)
+        btn = getattr(tb, "btn_theme", None) if tb is not None else None
+        if btn is None:
+            self.set_theme_mode("light" if THEME.is_dark else "dark")
+            return
+        self._build_theme_menu().exec(btn.mapToGlobal(QPoint(0, btn.height() + 4)))
 
     # ------------------------------------------------------------ 配置持久化
     @staticmethod

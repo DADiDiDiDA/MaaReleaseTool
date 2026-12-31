@@ -56,7 +56,7 @@ find_projects(root, depth, exclude) → 每个子目录为一个项目（root �
 | `src/maa_core.py` | 纯业务核心：git 封装与进程树超时、版本计算与读写、发版事务、commit 信息、流水线改写、图片/格式校验、Release 三通道、云端状态、镜像与网络模式 | `VERSION_RE` `:54`、`REF_KEYS` `:60`、`_run_tree()` `:108`、`_configured_proxy_keys()` `:141`、`git()` `:160`、`git_push()` `:213`、`find_projects()` `:288`、`project_status()` `:357`、`loads_relaxed()` `:458`、`_version_match()` `:531`、`_top_level_version_span()` `:582`、`read_version()` `:656`、`write_version()` `:665`、`calc_version()` `:686`、`release_tags()` `:720`、`remote_tags()` `:771`、`cloud_version_status()` `:807`、`build_commit_message()` `:930`、`push_project()` `:1055`、`release_project()` `:1098`、`resource_dirs()` `:1255`、`add_post_delay()` `:1420`、`collect_jumpback_refs()` `:1452`、`add_max_hit_jumpback()` `:1511`、`find_unused_images()` `:1573`、`validate_interface()` `:1663`、`check_release_web()` `:1805`、`check_release()` `:1887`、`preview_project()` `:2012` |
 | `src/secure_store.py` | Token 的 Windows DPAPI 加密/解密（`dpapi:v1:<base64>`，`UI_FORBIDDEN`） | `PREFIX` `:13`、`protect()` / `unprotect()` |
 | `src/netaccel.py` | 社区加速节点拉取与镜像测速（只读用途，不用于 push） | `fetch_community_nodes()`、`probe_mirrors()` |
-| `src/theme.py` | 明暗两套调色板与 QSS、spin 箭头素材选择 | `spin_up_src()` `:18`、`spin_down_src()` `:25` |
+| `src/theme.py` | 明暗两套调色板与 QSS、spin 箭头素材选择、系统明暗探测 `system_is_dark()`（Qt `styleHints().colorScheme()` 优先，回退注册表 `AppsUseLightTheme`，失败按深色） | `spin_up_src()` `:18`、`spin_down_src()` `:25`、`ThemeState.set_system_dark()` `:219`、`system_is_dark()` `:235` |
 | `src/backdrop.py` | 亚克力背景（壁纸模糊 → 叠主题色，缓存键含壁纸路径 + mtime） | `render()` |
 | `src/make_assets.py` / `src/build.bat` / `src/requirements.txt` | 素材生成（含 4 个 spin 箭头）/ 一键 onedir 打包并复制 exe + `_internal\` 到上级目录 / 依赖清单 | — |
 
@@ -146,10 +146,11 @@ build.bat
 - 格式核对跳过 `[Anchor]` 等特殊引用，锚点本身不做存在性校验。
 - 紧凑 JSON 顶层 version 定位依赖 `loads_relaxed()` 能正确解析（极端重复顶层 version 键以解析结果为准）。
 - **onedir 分发**：`MaaReleaseTool.exe` 必须与同级 `_internal\` 一起部署/移动，单独拷走 exe 不能运行；`APP_DIR` 取 exe 所在目录（不是 `_internal\`），`sys._MEIPASS` 指向 `_internal\`；未做代码签名与多版本 Windows 矩阵实测。
+- **主题模式**：`theme_mode` 支持 `auto`（跟随系统）/ `light` / `dark`；启动时 `set_system_dark(system_is_dark())`，「跟随系统」用 `MainWindow._init_theme_watch()`（Qt `colorSchemeChanged` 信号 + 4 秒 `_poll_system_theme()` 轮询兜底）响应系统明暗变化，标题栏明暗按钮弹出 `_build_theme_menu()` 互斥菜单并即时保存；离屏实测菜单勾选、三种模式切换与系统明暗翻转后重刷主题均正常。
 
 **未验证 / 待验证（不要写成通过）**：
 - 本轮 onedir 打包改造已完成 `build.bat` 构建、部署与启动冒烟（窗口存活 6 秒）；未重新运行真实 14 项目端到端预览与真实 git push/发版；历史轮次结论见附录 §12–§17，保留为当时实测记录。
-- 自动主题 `auto` 未接线（UI 不提供该选项），属未实现而非通过。
+- 「跟随系统」主题仅离屏验证，真实系统切换深色/浅色模式时的桌面观感（亚克力背景、素材切换）未人工验收。
 
 ---
 
