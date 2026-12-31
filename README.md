@@ -238,12 +238,17 @@ maa发布器/
 ├─ _internal\           运行库与素材（DLL / PySide6 / 7 个素材；须与 exe 同级）
 ├─ README.md            本手册
 ├─ PROJECT.md           设计说明（模块、算法、失败处理）
+├─ verify_smoke.py      一键回归冒烟（ruff + 文档一致性 + 纯逻辑断言）
+├─ check_docs.py        文档交叉引用一致性校验
 ├─ config.json          自动保存的配置（运行时生成）
 ├─ logs/                按天分文件的运行日志（YYYY-MM-DD.log，启动即清理，最多保留 7 天）
+├─ release_history.json 发版历史留痕（运行时生成，最多 200 条）
+├─ drafts/              发布说明草稿落盘目录（运行时生成）
 └─ src/                 源码
    ├─ main.py           入口
    ├─ maa_gui.py        界面与线程调度
    ├─ maa_core.py       git / 版本 / 流水线 / 校验
+   ├─ diag.py           统一诊断：日志目录 / crash.log / 脱敏诊断包导出
    ├─ netaccel.py       社区加速与测速
    ├─ secure_store.py   Token 的 DPAPI 加密存储
    ├─ theme.py          配色与 QSS
