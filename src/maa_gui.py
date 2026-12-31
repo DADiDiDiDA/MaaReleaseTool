@@ -1274,7 +1274,7 @@ class MainWindow(QMainWindow):
 
             changed, clean = [], []
             counts = {"same": 0, "newer": 0, "missing": 0, "pending": 0, "other": 0}
-            for (p, v, flags), cl in zip(records, clouds):
+            for (p, v, flags), cl in zip(records, clouds, strict=False):
                 state = cl.get("state", "error")
                 if state in counts:
                     counts[state] += 1
@@ -1516,7 +1516,7 @@ class MainWindow(QMainWindow):
             workers = min(8, len(repos))
             with ThreadPoolExecutor(max_workers=workers) as ex:
                 pairs = list(ex.map(one, repos))
-            for p, (r, err) in zip(repos, pairs):
+            for p, (r, err) in zip(repos, pairs, strict=False):
                 if err:
                     self.log(f"▶ {p.name}  ❌ {err}")
                 elif r.get("error"):

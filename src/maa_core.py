@@ -173,7 +173,7 @@ def git(repo, *args, use_proxy=None, check=False, timeout=300):
     try:
         r = _run_tree(cmd, env=env, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise GitError(f"git {' '.join(args)} 超时（{timeout}s）")
+        raise GitError(f"git {' '.join(args)} 超时（{timeout}s）") from None
     if check and r.returncode != 0:
         msg = (r.stderr or r.stdout or "").strip()
         raise GitError(f"git {' '.join(args)} 失败：{msg}")
@@ -705,7 +705,7 @@ def calc_version(old, added, min_one=True):
     try:
         added = int(added)
     except (TypeError, ValueError):
-        raise ValueError(f"提交数非法：{added!r}")
+        raise ValueError(f"提交数非法：{added!r}") from None
     total = patch + max(0, added)
     minor += total // 10
     patch = total % 10
@@ -1059,7 +1059,6 @@ def push_project(repo, log=_noop, push_mode="auto"):
       2. push HEAD
     返回 (状态字符串, 说明)。状态 ∈ {"ok", "uptodate", "error"}
     """
-    name = Path(repo).name
     if not remote_names(repo):
         # 没有远端时先别提交，否则会留下「已提交但推不出去」的中间态
         return "error", "未配置任何远端（git remote 为空），无法推送"
@@ -1104,7 +1103,6 @@ def release_project(repo, min_one=True, log=_noop, push_mode="auto", dry=False):
       4. 改 version -> commit -> tag -> push(main + tag)
     返回 (状态, 说明)。状态 ∈ {"released", "skip", "error", "dry"}
     """
-    name = Path(repo).name
     if not dry and not remote_names(repo):
         # 没远端就别改版本/打 tag，避免留下无法推送的本地 tag
         return "error", "未配置任何远端（git remote 为空），无法发版"
@@ -1434,7 +1432,7 @@ def add_post_delay(repo, delay=DEFAULT_POST_DELAY, log=_noop, dry=False):
             log(f"   ⚠️ {f.name} 含注释，已跳过（避免丢失注释，请手动处理）")
             continue
         cnt = 0
-        for name, cfg in _iter_nodes(data):
+        for _name, cfg in _iter_nodes(data):
             if not _has_real_action(cfg):
                 continue
             if "post_delay" in cfg:
