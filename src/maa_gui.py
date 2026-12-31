@@ -383,29 +383,69 @@ class ProjectItemDelegate(QStyledItemDelegate):
         fcm = QFontMetricsF(fc)
 
         ver_txt = f"v{ver}" if ver else ""
-        ver_w = fm.horizontalAdvance(ver_txt) if ver_txt else 0
-        # 云端状态过长时只截断自己，不挤掉项目名
-        max_cloud_w = max(40.0, tr.width() * 0.42)
-        cloud_disp = fcm.elidedText(cloud_txt, Qt.ElideRight, max_cloud_w) if cloud_txt else ""
-        cloud_w = fcm.horizontalAdvance(cloud_disp) if cloud_disp else 0
-        # 状态：有改动/待推显示文字，干净项目显示淡色 ✓
+        ver_w = fm.horizontalAdvance(ver_txt) if ver_txt else 0.0
+        # 状态列：有改动/待推显示文字；干净项目显示淡色 ✓（云端状态自带 ✓ 时可省略）
         status_txt = flags if flags else "✓"
-        status_w = fm.horizontalAdvance(status_txt)
-        gap = 8.0
+        status_nat_w = fm.horizontalAdvance(status_txt)
+        gap = 7.0
+        name_nat = fm.horizontalAdvance(name) if name else 0.0
 
-        status_left = tr.right() - status_w
-        cursor = status_left
-        cloud_left = cursor
-        if cloud_disp:
-            cloud_left = cursor - gap - cloud_w
-            cursor = cloud_left
-        ver_left = cursor
-        if ver_txt:
-            ver_left = cursor - gap - ver_w
-            cursor = ver_left
-        name_right = cursor - gap if (ver_txt or cloud_disp or status_txt) else tr.right()
-        name_w = max(24.0, min(name_right - tr.left(), tr.width()))
-        name_disp = fm.elidedText(name, Qt.ElideRight, name_w)
+        def _layout(show_status):
+            """从右往左排：状态 → 云端 → 版本 → 项目名；空间不够先压云端，再截项目名。
+
+            窄窗口（最小 980）下项目列文字可用宽度约 210px：优先保证项目名与版本号
+            完整，云端状态只在放得下（≥ 44px）时显示，实在不够就整段隐藏。
+            """
+            sw = status_nat_w if show_status else 0.0
+            x = tr.right()
+            if show_status:
+                x -= sw + gap
+            cloud_disp = ""
+            cloud_w = 0.0
+            cloud_left = x
+            if cloud_txt:
+                name_need = min(name_nat, max(56.0, tr.width() * 0.42))
+                avail = (x - tr.left()) - (gap if name else 0.0) - name_need
+                cap = min(max(48.0, tr.width() * 0.42), avail)
+                if cap >= 44.0:
+                    cloud_disp = fcm.elidedText(cloud_txt, Qt.ElideRight, cap)
+                    cloud_w = fcm.horizontalAdvance(cloud_disp) if cloud_disp else 0.0
+                    if cloud_w <= 0.0:
+                        cloud_disp = ""
+                if cloud_disp:
+                    cloud_left = x - cloud_w
+                    x = cloud_left - gap
+            ver_left = x - ver_w
+            if ver_txt:
+                x = ver_left - gap
+            name_w = max(24.0, min(x - tr.left(), tr.width()))
+            return {
+                "show_status": show_status,
+                "status_w": sw,
+                "cloud_disp": cloud_disp,
+                "cloud_w": cloud_w,
+                "cloud_left": cloud_left,
+                "ver_left": ver_left,
+                "name_w": name_w,
+                "name_disp": fm.elidedText(name, Qt.ElideRight, name_w),
+            }
+
+        # 干净项目的云端状态本身以 ✓ 结尾，右侧再画一个 ✓ 属于重复占位：
+        # 优先按「不画独立 ✓」排版，云端状态放不下时再回退为画 ✓。
+        if cloud_txt and not flags:
+            lay = _layout(False)
+            if not lay["cloud_disp"]:
+                lay = _layout(True)
+        else:
+            lay = _layout(True)
+        show_status = lay["show_status"]
+        status_w = lay["status_w"]
+        cloud_disp = lay["cloud_disp"]
+        cloud_w = lay["cloud_w"]
+        cloud_left = lay["cloud_left"]
+        ver_left = lay["ver_left"]
+        name_w = lay["name_w"]
+        name_disp = lay["name_disp"]
 
         painter.save()
         painter.setClipRect(QRectF(tr.left(), tr.top(), name_w, tr.height()))
@@ -434,15 +474,16 @@ class ProjectItemDelegate(QStyledItemDelegate):
             painter.drawText(QRectF(cloud_left, tr.top(), cloud_w + 2, tr.height()),
                              int(Qt.AlignVCenter | Qt.AlignLeft), cloud_disp)
             painter.setFont(f)
-        if flags:
-            # 改动 / 待推都是「仍需处理」的状态，统一用警告色；
-            # 旧实现只认「改动」，纯「待推N」落进 else 显示成功色，语义相反。
-            color = p.warning if ("改动" in flags or "待推" in flags) else p.success
-        else:
-            color = p.text_muted
-        painter.setPen(QColor(color))
-        painter.drawText(QRectF(tr.right() - status_w, tr.top(), status_w + 2, tr.height()),
-                         int(Qt.AlignVCenter | Qt.AlignRight), status_txt)
+        if show_status:
+            if flags:
+                # 改动 / 待推都是「仍需处理」的状态，统一用警告色；
+                # 旧实现只认「改动」，纯「待推N」落进 else 显示成功色，语义相反。
+                color = p.warning if ("改动" in flags or "待推" in flags) else p.success
+            else:
+                color = p.text_muted
+            painter.setPen(QColor(color))
+            painter.drawText(QRectF(tr.right() - status_w, tr.top(), status_w + 2, tr.height()),
+                             int(Qt.AlignVCenter | Qt.AlignRight), status_txt)
         painter.restore()
 
     @staticmethod
@@ -585,6 +626,7 @@ class MainWindow(QMainWindow):
         self._scan_sig = None
         self._refresh_pending = False     # 扫描期间点了刷新 -> 完成后补跑
         self._start_maximized = False
+        self._right_panel_w = 300      # 右侧操作区宽度：宽窗口 300，窄窗口收窄把空间让给列表/输出
 
         self._build_ui()
         self._loading = True          # 载入配置期间不回写，避免启动就重写一遍文件
@@ -1002,7 +1044,8 @@ class MainWindow(QMainWindow):
 
         # 右侧操作区：滚动容器包裹，窗口变矮时滚动，而不是把按钮压叠
         right = QGroupBox("操作")
-        right.setFixedWidth(300)
+        self.right_panel = right
+        right.setFixedWidth(self._right_panel_w)
         mid.addWidget(right)
         rlay = QVBoxLayout(right)
         rlay.setContentsMargins(6, 6, 6, 6)
@@ -1170,9 +1213,25 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        self._sync_right_panel_width()
         self._bg_timer.start(80)
         if hasattr(self, "_geo_timer"):
             self._geo_timer.start(700)
+
+    def _sync_right_panel_width(self):
+        """窄窗口（< 1140）把右侧操作区从 300 收到 270，把宽度让给项目列表与输出区。
+
+        最小宽度 980 下旧布局项目列内文字可用宽度只有约 199px，长项目名会被压成
+        「Co…」；收紧后列表/输出各多出十几像素，长项目名与云端状态可同时完整显示。
+        270 宽仍能完整容纳最长的按钮 / 复选框文案。
+        """
+        rp = getattr(self, "right_panel", None)
+        if rp is None:
+            return
+        target = 300 if self.width() >= 1140 else 270
+        if target != getattr(self, "_right_panel_w", None):
+            self._right_panel_w = target
+            rp.setFixedWidth(target)
 
     def moveEvent(self, e):
         super().moveEvent(e)
