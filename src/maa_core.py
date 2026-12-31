@@ -22,6 +22,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1244,6 +1245,107 @@ def release_project(repo, min_one=True, log=_noop, push_mode="auto", dry=False):
                          f"git push {push_remote(repo) or 'origin'} HEAD {' '.join(tag_refs)}")
     log(f"   🚀 已发版 v{new}")
     return "released", f"v{new}"
+
+
+# ---------------------------------------------------------------------------
+# 发版历史 + 发布说明草稿（只读辅助，不改仓库）
+# ---------------------------------------------------------------------------
+
+RELEASE_HISTORY_MAX = 200
+_HISTORY_FILE = Path(__file__).resolve().parent.parent / "release_history.json"
+
+
+def set_history_path(p) -> None:
+    """测试 / GUI 可覆盖历史文件位置（接收 str 或 Path）。"""
+    global _HISTORY_FILE
+    _HISTORY_FILE = Path(p)
+
+
+def history_file() -> Path:
+    return Path(_HISTORY_FILE)
+
+
+def load_release_history(path=None):
+    """读发版历史（时间倒序的 dict 列表）；文件缺失 / 损坏返回空表。"""
+    p = Path(path) if path else history_file()
+    try:
+        with open(p, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return [e for e in data if isinstance(e, dict)]
+    except FileNotFoundError:
+        pass
+    except Exception:
+        # 坏文件留副本便于排查，当空表继续（历史只是参考记录，不能挡发版）
+        try:
+            if p.exists():
+                p.replace(Path(str(p) + ".corrupt"))
+        except Exception:
+            pass
+    return []
+
+
+def record_release_history(project, status, detail="", tag="", version="",
+                           path=None) -> dict:
+    """追加一条发版记录（released / error 都记，skip 不记），原子写、上限 200。
+
+    记录失败只静默跳过：历史是辅助回查，绝不能影响发版主流程。
+    """
+    entries = load_release_history(path)
+    entry = {"time": time.strftime("%Y-%m-%d %H:%M:%S"),
+             "project": str(project or ""), "status": str(status or ""),
+             "tag": str(tag or ""), "version": str(version or ""),
+             "detail": str(detail or "")[:200]}
+    entries.insert(0, entry)
+    entries = entries[:RELEASE_HISTORY_MAX]
+    p = Path(path) if path else history_file()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(str(p) + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(entries, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, p)
+    except Exception:
+        pass
+    return entry
+
+
+def release_history_text(path=None, limit=50) -> str:
+    """发版历史的可读文本（给 GUI 弹窗 / 日志直接展示）。"""
+    entries = load_release_history(path)[:max(1, int(limit))]
+    if not entries:
+        return "还没有发版记录（发版成功 / 失败都会在这里留痕，跳过不记）。"
+    lines = []
+    for e in entries:
+        icon = {"released": "✅", "error": "❌"}.get(e.get("status"), "ℹ")
+        tagv = e.get("tag") or (f"v{e['version']}" if e.get("version") else "")
+        lines.append("%s %s · %s · %s\n    %s" % (
+            icon, e.get("time", ""), e.get("project", ""), tagv,
+            e.get("detail", "")))
+    return "\n".join(lines)
+
+
+def generate_changelog(repo, limit=30) -> str:
+    """从上一次发布 tag 之后的提交生成发布说明草稿（只读，不改仓库）。
+
+    无 v* tag 时取最近 limit 条提交；没有可写内容返回空串。
+    """
+    limit = max(1, int(limit))
+    tags = release_tags(repo)
+    if tags:
+        base = tags[0]
+        r = git(repo, "log", f"{base}..HEAD", "--pretty=%h %s", "-n", str(limit))
+    else:
+        base = None
+        r = git(repo, "log", "--pretty=%h %s", "-n", str(limit))
+    lines = ([x.strip() for x in (r.stdout or "").splitlines() if x.strip()]
+             if r.returncode == 0 else [])
+    if not lines:
+        return ""
+    head = "## 更新说明"
+    head += (f"（基于 {base}，{len(lines)} 个提交）" if base
+             else f"（最近 {len(lines)} 个提交，仓库还没有 v* tag）")
+    return head + "\n" + "\n".join(f"- {ln}" for ln in lines)
 
 
 # ---------------------------------------------------------------------------

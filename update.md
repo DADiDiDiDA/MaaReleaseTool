@@ -4,10 +4,26 @@
 以核查轮次与日期迭代；每轮的完整技术细节见 [README.md](README.md) 对应章节，
 架构与硬约束见 [PROJECT.md](PROJECT.md)。
 
-- 当前状态：预演发版 + 令牌预检已实现（2026-12-31）
+- 当前状态：发版历史留痕 + 发布说明草稿生成已实现（2026-12-31）；此前已有预演发版 + 令牌预检
 
 > **给 AI 的阅读提示**：本文件是变更索引，具体实现细节以 README 对应轮次章节与代码为准。
 > 硬约束（预演严格只读、发版事务性、不 `reset --hard` 等）见 PROJECT.md §4。
+
+## 2026-12-31：发版历史留痕 + 发布说明草稿生成
+
+- **发版历史留痕**：新增 `maa_core.load_release_history()` / `record_release_history()` /
+  `release_history_text()`——每次发版结束（成功 released / 失败 error）按项目写入
+  `release_history.json`（模块上级目录，原子写，最多保留 200 条，坏文件自动留
+  `.corrupt` 副本回空）。「① 同步 / 发版」区新增「查看发版历史」动作，弹日志展示最近
+  50 条（✅ 成功 / ❌ 失败 + 时间 + 版本 / 原因）。
+- **发布说明草稿生成**：新增 `maa_core.generate_changelog(repo, limit=30)`——取最新 tag
+  （或最近 N 条）到 HEAD 的提交列表，生成「## 更新说明（基于 vX，N 个提交）」开头的
+  Markdown 草稿；无新提交返回空串（不编造内容）。「① 同步 / 发版」区新增「生成发布说明
+  草稿」动作：逐项目生成并输出日志，全部项目的草稿汇总复制进剪贴板，方便直接粘贴进
+  GitHub Release 编辑框。
+- **验证**：专属 17 项断言全过（历史增删 / 上限 200 / 原子写 / 坏文件 .corrupt 回空 /
+  深目录、真实 git 仓库 changelog 有无 tag / limit / 空提交 / 非仓库、GUI 按钮与
+  handler、released / error 均留痕）；ruff 通过。
 
 ## 2026-12-31：预演发版 + 令牌预检
 

@@ -1030,6 +1030,10 @@ class MainWindow(QMainWindow):
         add_action("同步发版（仅发有新提交的）", self.on_release, "primary")
         add_action("预演发版（只演不写）", self.on_release_dry, "soft",
                    "完整走一遍发版检查（提交/版本号/tag/推送计划），但不改任何文件、不推送")
+        add_action("生成发布说明草稿", self.on_gen_changelog, "soft",
+                   "从上次发布 tag 之后的提交生成 Release 说明草稿（只读），并复制到剪贴板")
+        add_action("查看发版历史", self.on_release_history, "ghost",
+                   "回查每次发版的时间 / 项目 / tag / 结果（成功与失败都留痕）")
         self.ck_min_one = QCheckBox("版本号必须 ≥ 1（小于则改为 1.0.0）")
         self.ck_min_one.setChecked(True)
         self.ck_min_one.toggled.connect(self._schedule_save)
@@ -1548,10 +1552,18 @@ class MainWindow(QMainWindow):
             for p in repos:
                 self.log(f"▶ {p.name}")
                 try:
-                    status, _ = C.release_project(p, min_one=min_one, log=self.log, push_mode=mode)
+                    status, detail = C.release_project(p, min_one=min_one, log=self.log, push_mode=mode)
                 except Exception as e:
                     self.log(f"   ❌ {e}")
-                    status = "error"
+                    status, detail = "error", str(e)
+                # 发版历史（成功 / 失败都留痕，skip 不记）——出问题时可回查
+                if status in ("released", "error"):
+                    try:
+                        C.record_release_history(
+                            p.name, status, detail,
+                            tag=(detail if status == "released" else ""))
+                    except Exception:
+                        pass
                 ok += status == "released"
                 skip += status == "skip"
                 err += status == "error"
@@ -1594,6 +1606,44 @@ class MainWindow(QMainWindow):
                      f"共 {len(repos)} 个项目（未修改任何文件、未提交、未打 tag、未推送）")
 
         self._run("预演发版…", job)
+
+    def on_gen_changelog(self):
+        """发布说明草稿：从上次发布 tag 之后的提交汇总（只读），复制到剪贴板。"""
+        repos = self._require()
+        if not repos:
+            return
+        self._show_output(1)
+
+        def job():
+            self.log("\n===== 发布说明草稿（只读，不改仓库）=====")
+            texts = []
+            for p in repos:
+                self.log(f"▶ {p.name}")
+                try:
+                    txt = C.generate_changelog(p, limit=30)
+                except Exception as e:
+                    self.log(f"   ❌ {e}")
+                    continue
+                if not txt:
+                    self.log("   ⏭ 没有可写内容（距上次发布无新提交）")
+                    continue
+                self.log(txt)
+                texts.append(f"### {p.name}\n\n{txt}")
+            if texts:
+                QApplication.clipboard().setText("\n\n".join(texts))
+                self.log("\n📋 全部草稿已复制到剪贴板，可直接粘贴到 Release 说明里润色。")
+
+        self._run("生成发布说明草稿…", job)
+
+    def on_release_history(self):
+        """回查发版历史（最近 50 条，成功与失败都留痕）。"""
+        self._show_output(1)
+
+        def job():
+            self.log("\n===== 发版历史（最近 50 条，跳过不记）=====")
+            self.log(C.release_history_text())
+
+        self._run("读取发版历史…", job)
 
     def on_check_token(self):
         """只读校验已填写的 GitHub Token。"""
