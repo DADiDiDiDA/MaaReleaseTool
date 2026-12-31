@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
+import diag
 import maa_core as C
 import netaccel as N
 import secure_store as SS
@@ -163,6 +164,8 @@ class Bridge(QObject):
     done = Signal()
     refresh = Signal(list)   # list[(display, path)]
     preview = Signal(str)    # 结果预览文本
+    preflight = Signal(str)  # 预检清单 HTML（失败项红字）
+    release_failed = Signal(list)   # 本轮发版失败的项目路径
 
 
 # ---------------------------------------------------------------- 自定义部件
@@ -559,9 +562,12 @@ class MainWindow(QMainWindow):
         self.bridge.done.connect(self._on_done)
         self.bridge.refresh.connect(self._on_refresh)
         self.bridge.preview.connect(self._on_preview)
+        self.bridge.preflight.connect(self._on_preflight)
+        self.bridge.release_failed.connect(self._on_release_failed)
 
         self.projects = []
         self.running = False
+        self._release_failed = []   # 上次批量发版失败的项目路径（供「重试失败项」）
         self._bg = None
         self._drag_pos = None
         self._bg_timer = QTimer(self)
@@ -1026,12 +1032,18 @@ class MainWindow(QMainWindow):
         rv.addWidget(self.ck_preview_release)
 
         rv.addWidget(self._section("① 同步 / 发版"))
+        add_action("发布前预检清单", self.on_preflight, "soft",
+                   "只读检查：远端 / 分支 / 工作区 / 版本号递增 / tag 冲突 / interface，失败项红字标出")
         add_action("推送云端（提交 + push）", self.on_push, "primary")
         add_action("同步发版（仅发有新提交的）", self.on_release, "primary")
+        self.btn_retry_release = add_action(
+            "重试上次发版失败项", self.on_retry_release_failed, "soft",
+            "只重试上一次批量发版中失败的项目，已成功的不会重复处理")
+        self.btn_retry_release.setEnabled(False)
         add_action("预演发版（只演不写）", self.on_release_dry, "soft",
                    "完整走一遍发版检查（提交/版本号/tag/推送计划），但不改任何文件、不推送")
         add_action("生成发布说明草稿", self.on_gen_changelog, "soft",
-                   "从上次发布 tag 之后的提交生成 Release 说明草稿（只读），并复制到剪贴板")
+                   "从上次发布 tag 之后的提交生成 Release 说明草稿（只读），复制到剪贴板并保存为草稿文件")
         add_action("查看发版历史", self.on_release_history, "ghost",
                    "回查每次发版的时间 / 项目 / tag / 结果（成功与失败都留痕）")
         self.ck_min_one = QCheckBox("版本号必须 ≥ 1（小于则改为 1.0.0）")
@@ -1049,6 +1061,12 @@ class MainWindow(QMainWindow):
                    "只读校验已填写的 GitHub Token 是否有效（发版前也会自动预检）")
         add_action("检查未使用图片", self.on_unused_images)
         add_action("核对代码格式", self.on_validate, "ghost", "核对 interface.json 与 pipeline JSON 的语法、结构、版本号格式和节点引用")
+
+        rv.addWidget(self._section("④ 诊断"))
+        add_action("打开日志目录", self.on_open_log_dir, "ghost",
+                   "打开运行日志 / 崩溃日志所在目录（logs/）")
+        add_action("导出诊断包", self.on_export_diag, "ghost",
+                   "最近 7 天日志 + 脱敏后的配置摘要打成 zip，便于反馈问题")
         rv.addStretch(1)
         sc.setWidget(inner)
         rlay.addWidget(sc)
@@ -1190,6 +1208,7 @@ class MainWindow(QMainWindow):
         self.lbl_status.setText("就绪")
         for b in self.action_buttons:
             b.setEnabled(True)
+        self._sync_retry_release_btn()
         if self._refresh_pending:
             self._refresh_pending = False
             QTimer.singleShot(0, self.refresh_projects)
@@ -1430,6 +1449,27 @@ class MainWindow(QMainWindow):
         self.preview.setPlainText(text)
         self._show_output(0)
 
+    def _on_preflight(self, html_text):
+        if getattr(self, "_closing", False):
+            return
+        self.preview.clear()
+        self.preview.appendHtml(html_text)
+        self._show_output(0)
+
+    def _on_release_failed(self, paths):
+        if getattr(self, "_closing", False):
+            return
+        self._release_failed = [str(p) for p in (paths or [])]
+        self._sync_retry_release_btn()
+
+    def _sync_retry_release_btn(self):
+        btn = getattr(self, "btn_retry_release", None)
+        if btn is None:
+            return
+        n = len(getattr(self, "_release_failed", None) or [])
+        btn.setText(f"重试上次发版失败项 ({n})" if n else "重试上次发版失败项")
+        btn.setEnabled(n > 0 and not getattr(self, "running", False))
+
     def _selected_repos(self):
         repos = []
         for i in range(self.list.count()):
@@ -1530,6 +1570,35 @@ class MainWindow(QMainWindow):
         repos = self._require()
         if not repos:
             return
+        self._start_release(repos, heading="同步发版")
+
+    def on_retry_release_failed(self):
+        """只重试上一次批量发版中失败的项目（已成功的项目不会重复处理）。"""
+        if self.running:
+            return
+        last = list(getattr(self, "_release_failed", None) or [])
+        if not last:
+            QMessageBox.information(self, "没有失败项", "上一次发版没有失败项目。")
+            return
+        exist = [p for p in last if Path(p).is_dir()]
+        missing = [p for p in last if not Path(p).is_dir()]
+        if missing:
+            self.log("⚠ 以下上次失败项目目录已不存在，已忽略："
+                     + "、".join(Path(m).name for m in missing))
+        if not exist:
+            self._release_failed = []
+            self._sync_retry_release_btn()
+            self.log("❌ 上次失败的项目目录都不存在了，无法重试。")
+            return
+        self._start_release([Path(p) for p in exist], heading="重试上次发版失败项")
+
+    def _start_release(self, repos, heading="同步发版"):
+        """批量发版主流程（on_release 与「重试失败项」共用）。
+
+        每个项目先跑只读预检清单：有 fail 项时直接记为失败并跳过发版（不进入
+        release_project，避免改到一半才失败）；通过后再执行同步发版。
+        本轮失败的项目列表通过 bridge.release_failed 回传，供单独重试。
+        """
         mode = self._net_mode()
         min_one = self.ck_min_one.isChecked()
         token = self.ed_token.text().strip() or None
@@ -1537,7 +1606,7 @@ class MainWindow(QMainWindow):
         self._show_output(1)
 
         def job():
-            self.log(f"\n===== 同步发版：{len(repos)} 个项目（版本≥1={min_one}）=====")
+            self.log(f"\n===== {heading}：{len(repos)} 个项目（版本≥1={min_one}）=====")
             # 发布前预检令牌：填了令牌但无效/过期时立刻中止，避免改完仓库才发现推不上去
             if token:
                 v = C.validate_token(token, use_proxy=use_proxy)
@@ -1549,13 +1618,35 @@ class MainWindow(QMainWindow):
                 else:
                     self.log(f"✅ 令牌预检：{v.get('message')}")
             ok = skip = err = 0
+            failed_paths = []
             for p in repos:
                 self.log(f"▶ {p.name}")
+                status, detail = None, ""
+                # 发布前预检清单（只读）：有 fail 项就跳过发版，不改动仓库
                 try:
-                    status, detail = C.release_project(p, min_one=min_one, log=self.log, push_mode=mode)
+                    pf = C.preflight_project(p, min_one=min_one)
                 except Exception as e:
-                    self.log(f"   ❌ {e}")
-                    status, detail = "error", str(e)
+                    pf = None
+                    self.log(f"   ⚠ 预检清单生成失败（跳过预检，继续发版）：{e}")
+                if pf is not None and not pf.get("ok"):
+                    for c in pf.get("checks") or []:
+                        icon = C.PREFLIGHT_ICONS.get(c.get("status"), "•")
+                        self.log(f"   {icon} {c.get('label', '')}：{c.get('detail', '')}")
+                    fails = [f"{c.get('label')}：{c.get('detail')}"
+                             for c in pf.get("checks") or [] if c.get("status") == "fail"]
+                    status, detail = "error", "发布前预检未通过：" + "；".join(fails)
+                    self.log(f"   ❌ {detail}")
+                else:
+                    if pf is not None:
+                        for c in pf.get("checks") or []:
+                            if c.get("status") == "warn":
+                                self.log(f"   ⚠ {c.get('label', '')}：{c.get('detail', '')}")
+                    try:
+                        status, detail = C.release_project(
+                            p, min_one=min_one, log=self.log, push_mode=mode)
+                    except Exception as e:
+                        self.log(f"   ❌ {e}")
+                        status, detail = "error", str(e)
                 # 发版历史（成功 / 失败都留痕，skip 不记）——出问题时可回查
                 if status in ("released", "error"):
                     try:
@@ -1564,14 +1655,83 @@ class MainWindow(QMainWindow):
                             tag=(detail if status == "released" else ""))
                     except Exception:
                         pass
+                if status == "error":
+                    failed_paths.append(str(p))
                 ok += status == "released"
                 skip += status == "skip"
                 err += status == "error"
             self.log(f"\n完成：发版 {ok}，跳过 {skip}，失败 {err}")
+            if failed_paths:
+                self.log(f"失败 {len(failed_paths)} 项，可点右侧「重试上次发版失败项」只重试这些项目。")
             if ok or err:
                 self.log("提示：可点「刷新项目」更新版本与列表状态。")
+            self.bridge.release_failed.emit(failed_paths)
 
-        self._run("同步发版…", job)
+        self._run("重试发版…" if heading.startswith("重试") else "同步发版…", job)
+
+    def on_preflight(self):
+        """发布前预检清单：工作区 / 远端 / 分支 / 版本号递增 / tag 冲突 / interface（只读）。"""
+        repos = self._require()
+        if not repos:
+            return
+        min_one = self.ck_min_one.isChecked()
+        self._show_output(0)
+
+        def job():
+            self.log(f"\n===== 发布前预检清单：{len(repos)} 个项目（只读）=====")
+
+            def one(p):
+                try:
+                    return C.preflight_project(p, min_one=min_one)
+                except Exception as e:
+                    return {"name": p.name, "path": str(p), "ok": False,
+                            "fail_count": 1, "warn_count": 0, "cur_version": "?",
+                            "new_version": "?",
+                            "checks": [{"id": "error", "label": "预检异常",
+                                        "status": "fail", "detail": str(e)}]}
+
+            workers = min(8, len(repos))
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                infos = list(ex.map(one, repos))
+            bad = sum(1 for i in infos if not i.get("ok"))
+            for i in infos:
+                mark = "✅" if i.get("ok") else "❌"
+                fails = [c.get("label") for c in i.get("checks") or []
+                         if c.get("status") == "fail"]
+                self.log(f"   {mark} {i.get('name')}"
+                         + (f"（未通过：{'、'.join(fails)}）" if fails else ""))
+            self.log(f"\n预检完成：通过 {len(infos) - bad}，未通过 {bad}（失败项红字已标出，见「结果预览」）")
+            self.bridge.preflight.emit(self._render_preflight_html(infos, min_one))
+
+        self._run("发布前预检…", job)
+
+    def _render_preflight_html(self, infos, min_one=True):
+        """把预检清单渲染成带颜色的富文本：失败红字加粗，提示橙色，通过正常色。"""
+        import html as _html
+        p = THEME.p
+        esc = _html.escape
+        out = ['<div style="font-family:Consolas,\'Microsoft YaHei\';font-size:13px;">']
+        out.append(f'<div style="color:{p.text_dim};">发布前预检清单（只读） · '
+                   f'版本≥1：{"是" if min_one else "否"} · {len(infos)} 个项目</div><br/>')
+        for info in infos:
+            ok = info.get("ok")
+            head_color = p.success if ok else p.danger
+            tag = ("✅ 预检通过" if ok
+                   else f"❌ 预检未通过（{info.get('fail_count', 0)} 项失败）")
+            out.append(f'<div style="color:{head_color};font-weight:600;">'
+                       f'■ {esc(str(info.get("name", "")))}　{tag}</div>')
+            for c in info.get("checks") or []:
+                st = c.get("status")
+                color = {"pass": p.text, "warn": p.warning, "fail": p.danger}.get(st, p.text_dim)
+                icon = C.PREFLIGHT_ICONS.get(st, "•")
+                label = esc(str(c.get("label", "")))
+                detail = esc(str(c.get("detail", "")))
+                weight = "600" if st == "fail" else "400"
+                out.append(f'<div style="color:{color};font-weight:{weight};">'
+                           f'&nbsp;&nbsp;{icon} {label}：{detail}</div>')
+            out.append("<br/>")
+        out.append("</div>")
+        return "".join(out)
 
     def on_release_dry(self):
         """预演发版：完整走一遍只读检查，不写文件 / 不提交 / 不打 tag / 不推送。"""
@@ -1608,7 +1768,7 @@ class MainWindow(QMainWindow):
         self._run("预演发版…", job)
 
     def on_gen_changelog(self):
-        """发布说明草稿：从上次发布 tag 之后的提交汇总（只读），复制到剪贴板。"""
+        """发布说明草稿：从上次发布 tag 之后的提交汇总（只读），复制到剪贴板并保存为草稿文件。"""
         repos = self._require()
         if not repos:
             return
@@ -1628,10 +1788,18 @@ class MainWindow(QMainWindow):
                     self.log("   ⏭ 没有可写内容（距上次发布无新提交）")
                     continue
                 self.log(txt)
-                texts.append(f"### {p.name}\n\n{txt}")
+                texts.append((p.name, txt))
             if texts:
-                QApplication.clipboard().setText("\n\n".join(texts))
-                self.log("\n📋 全部草稿已复制到剪贴板，可直接粘贴到 Release 说明里润色。")
+                QApplication.clipboard().setText(
+                    "\n\n".join(f"### {n}\n\n{t}" for n, t in texts))
+                try:
+                    path = C.save_changelog_draft(texts)
+                except Exception as e:
+                    path = ""
+                    self.log(f"   ⚠ 草稿保存到文件失败：{e}")
+                if path:
+                    self.log(f"\n💾 草稿已保存到文件：{path}")
+                self.log("📋 全部草稿已复制到剪贴板，可直接粘贴到 Release 说明里润色。")
 
         self._run("生成发布说明草稿…", job)
 
@@ -1828,6 +1996,25 @@ class MainWindow(QMainWindow):
 
         self._run("核对代码格式…", job)
 
+    # ------------------------------------------------------------ 日志与诊断
+    def on_open_log_dir(self):
+        if not diag.open_log_dir():
+            self.log(f"❌ 打不开日志目录：{diag.log_dir()}")
+
+    def on_export_diag(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出诊断包", diag.default_export_path(), "ZIP 压缩包 (*.zip)")
+        if not path:
+            return
+        if not path.lower().endswith(".zip"):
+            path += ".zip"
+        try:
+            out = diag.collect(path)
+        except Exception as e:
+            self.log(f"❌ 导出诊断包失败：{e}")
+            return
+        self.log(f"💾 诊断包已导出（最近 7 天日志 + 脱敏配置）：{out}")
+
     def on_probe_mirrors(self):
         use_proxy = self._net_mode() != "direct"   # 直连模式下拉节点也绕开代理
         self._show_output(1)
@@ -1859,6 +2046,7 @@ class MainWindow(QMainWindow):
 
 
 def run():
+    diag.install_crash_hook()
     app = QApplication.instance() or QApplication([])
     app.setApplicationName(WINDOW_TITLE)
     ic = app_icon()

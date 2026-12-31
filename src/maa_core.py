@@ -2310,3 +2310,217 @@ def format_preview(infos):
                 lines.append("  🌐 暂无 Release")
         lines.append("")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 发布前预检清单（只读）
+# ---------------------------------------------------------------------------
+
+PREFLIGHT_ICONS = {"pass": "✅", "warn": "⚠", "fail": "❌"}
+
+
+def preflight_project(repo, min_one=True):
+    """发布前预检清单：全部只读，不改仓库、不联网。
+
+    逐项检查：远端配置 / 分支状态 / 工作区是否干净 / 版本号递增 / tag 冲突 /
+    interface 校验。返回 dict：
+      name, path, ok（无 fail 项）, fail_count, warn_count,
+      cur_version, new_version, checks=[{id, label, status, detail}]
+    status ∈ {"pass", "warn", "fail"}；warn 不阻断发版，fail 会阻断。
+    """
+    repo = Path(repo)
+    checks = []
+
+    def add(cid, label, status, detail=""):
+        checks.append({"id": cid, "label": label, "status": status, "detail": detail})
+
+    # 1. 远端配置
+    try:
+        remotes = remote_names(repo)
+    except Exception as e:
+        add("remote", "远端配置", "fail", f"读取远端失败：{e}")
+    else:
+        if remotes:
+            add("remote", "远端配置", "pass", f"已配置远端：{'、'.join(remotes)}")
+        else:
+            add("remote", "远端配置", "fail", "未配置任何远端（git remote 为空），无法发版")
+
+    # 2. 分支状态（游离 HEAD 上 push 必然失败）
+    try:
+        if is_detached(repo):
+            add("branch", "分支状态", "fail", "HEAD 处于游离状态（detached HEAD），请先 checkout 分支")
+        else:
+            add("branch", "分支状态", "pass", "当前在正常分支上")
+    except Exception as e:
+        add("branch", "分支状态", "fail", f"读取分支状态失败：{e}")
+
+    # 3. 工作区：有改动不阻断（发版会自动合并为 1 个提交），仅提示
+    dirty = []
+    try:
+        dirty = [f"{xy.strip()} {p}" for xy, p in _parse_status_items(repo)]
+        if dirty:
+            names = "、".join(dirty[:5]) + (" …" if len(dirty) > 5 else "")
+            add("worktree", "工作区", "warn",
+                f"有 {len(dirty)} 个未提交改动（发版前会自动合并为 1 个提交）：{names}")
+        else:
+            add("worktree", "工作区", "pass", "工作区干净（无未提交改动）")
+    except Exception as e:
+        add("worktree", "工作区", "warn", f"读取 git status 失败：{e}")
+
+    # 4. 版本号递增 + tag 冲突（口径与 release_project 预检一致）
+    try:
+        tags = release_tags(repo)
+    except Exception as e:
+        tags = None
+        add("version", "版本号递增", "fail", f"读取既有 tag 失败：{e}")
+    cur = None
+    try:
+        cur = read_version(repo)
+    except Exception as e:
+        add("version", "版本号递增", "fail", f"读取版本号失败：{e}")
+
+    new = None
+    if cur is not None and tags is not None:
+        n = 0
+        try:
+            n = (commits_since(repo, tags[0]) + (1 if dirty else 0)) if tags else 0
+            new = calc_version(cur, n, min_one)
+        except Exception as e:
+            new = None
+            add("version", "版本号递增", "fail", f"计算新版本失败：{e}")
+        if new is not None:
+            backward = False
+            if tags and n > 0:
+                nk, tk = _version_sort_key(str(new)), _version_sort_key(tags[0][1:])
+                if nk is not None and tk is not None and nk < tk:
+                    backward = True
+                    add("version", "版本号递增", "fail",
+                        f"新版本 v{new} 低于已发布的 {tags[0]}（interface.json 的 version 落后于 tag）")
+            if not backward:
+                if tags and n <= 0:
+                    add("version", "版本号递增", "warn",
+                        f"当前 {cur}；距上次发布 {tags[0]} 无新提交"
+                        "（发版会跳过，或补推未推送到远端的本地 tag）")
+                elif tags:
+                    add("version", "版本号递增", "pass",
+                        f"v{cur} → v{new}（距 {tags[0]} 有 {n} 个提交）")
+                else:
+                    add("version", "版本号递增", "pass",
+                        f"首次发版：v{cur} → v{new}（无历史 tag，仅受版本≥1 规则影响）")
+
+            # 5. tag 冲突：只有确实要打新 tag 时才检查（补推分支里同名 tag 正是要补推的对象）
+            if tags and n <= 0:
+                add("tag", "tag 冲突", "pass", f"不打新 tag（沿用 {tags[0]}）")
+            else:
+                try:
+                    exists = bool(git(repo, "tag", "-l", f"v{new}").stdout.strip())
+                except Exception as e:
+                    add("tag", "tag 冲突", "fail", f"检查 tag 失败：{e}")
+                else:
+                    if exists:
+                        add("tag", "tag 冲突", "fail",
+                            f"本地已存在 tag v{new}（发版会被拦下，请先处理旧 tag）")
+                    else:
+                        add("tag", "tag 冲突", "pass", f"tag v{new} 未被占用")
+    if cur is None or new is None:
+        add("tag", "tag 冲突", "warn", "版本号不可用，未检查 tag 冲突")
+
+    # 6. interface / pipeline 校验（只读，问题不阻断发版但提前提示）
+    try:
+        problems = validate_interface(repo)
+    except Exception as e:
+        problems = [f"校验异常：{e}"]
+    if problems:
+        shown = "；".join(str(x) for x in problems[:3])
+        add("interface", "interface 校验", "warn",
+            f"{len(problems)} 个问题：{shown}" + (" …" if len(problems) > 3 else ""))
+    else:
+        add("interface", "interface 校验", "pass", "interface.json 与 pipeline 校验通过")
+
+    fail_count = sum(1 for c in checks if c["status"] == "fail")
+    warn_count = sum(1 for c in checks if c["status"] == "warn")
+    return {
+        "name": repo.name, "path": str(repo),
+        "ok": fail_count == 0,
+        "fail_count": fail_count, "warn_count": warn_count,
+        "cur_version": cur if cur is not None else "?",
+        "new_version": new if new is not None else "?",
+        "checks": checks,
+    }
+
+
+def format_preflight(infos):
+    """把 preflight_project 结果渲染为可读文本（日志 / 剪贴板）。"""
+    lines = []
+    for info in infos or []:
+        if info.get("ok"):
+            lines.append(f"■ {info.get('name', '')}  ✅ 预检通过"
+                         + (f"（{info.get('warn_count', 0)} 项提示）" if info.get("warn_count") else ""))
+        else:
+            lines.append(f"■ {info.get('name', '')}  ❌ 预检未通过"
+                         f"（{info.get('fail_count', 0)} 项失败）")
+        for c in info.get("checks") or []:
+            icon = PREFLIGHT_ICONS.get(c.get("status"), "•")
+            detail = c.get("detail") or ""
+            lines.append(f"  {icon} {c.get('label', '')}：{detail}" if detail
+                         else f"  {icon} {c.get('label', '')}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 发布说明草稿保存
+# ---------------------------------------------------------------------------
+
+_DRAFT_DIR = None
+
+
+def set_draft_dir(p) -> None:
+    """测试 / GUI 可覆盖草稿目录；传 None 恢复默认（历史文件同级的 drafts/）。"""
+    global _DRAFT_DIR
+    _DRAFT_DIR = Path(p) if p else None
+
+
+def draft_dir() -> Path:
+    """草稿保存目录：默认与发版历史文件同级（程序目录）下的 drafts/。"""
+    if _DRAFT_DIR is not None:
+        return Path(_DRAFT_DIR)
+    return history_file().parent / "drafts"
+
+
+def save_changelog_draft(project_texts, out_dir=None, filename=None) -> str:
+    """把发布说明草稿保存为 Markdown 文件，返回保存路径（无内容返回 ""）。
+
+    project_texts 可以是已拼好的整段字符串，也可以是 [(项目名, 草稿正文), ...]
+    或若干草稿字符串；不覆盖旧草稿（同名时自动追加 _2、_3 …）。
+    """
+    if isinstance(project_texts, str):
+        body = project_texts
+    else:
+        parts = []
+        for item in project_texts or []:
+            if isinstance(item, (tuple, list)) and len(item) >= 2:
+                name, txt = item[0], item[1]
+                parts.append(f"### {name}\n\n{txt}")
+            elif item:
+                parts.append(str(item))
+        body = "\n\n".join(parts)
+    if not body.strip():
+        return ""
+    d = Path(out_dir) if out_dir else draft_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    if not filename:
+        filename = f"release_notes_{time.strftime('%Y%m%d_%H%M%S')}.md"
+    path = d / filename
+    if path.exists():
+        stem, suf = path.stem, path.suffix
+        i = 2
+        while (d / f"{stem}_{i}{suf}").exists():
+            i += 1
+        path = d / f"{stem}_{i}{suf}"
+    header = (f"# 发布说明草稿\n\n"
+              f"生成时间：{time.strftime('%Y-%m-%d %H:%M:%S')}\n\n")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(header + body.rstrip() + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return str(path)

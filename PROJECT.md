@@ -52,6 +52,7 @@ find_projects(root, depth, exclude) → 每个子目录为一个项目（root �
 | 文件 | 职责 | 关键入口 |
 | --- | --- | --- |
 | `src/main.py` | 入口（仅 `maa_gui.run()`） | `:1`–`:6` |
+| `src/diag.py` | 统一诊断：日志目录 `log_dir()`（`APP_DIR/logs`）、崩溃钩子写 `crash.log`、`collect()` 导出脱敏诊断包（最近 7 天日志 + 配置摘要）、`open_log_dir()`；不依赖 Qt | `log_dir()`、`install_crash_hook()`、`collect()` |
 | `src/maa_gui.py` | PySide6 界面、自绘标题栏、项目列表与云端状态绘制、输出面板（预览/日志 自动切换）、线程调度、配置持久化、单实例、日志落盘与 7 天清理 | `DEFAULT_ROOT` `:46`、`WINDOW_TITLE` `:47`、`APP_DIR` `:51`、`LOG_DIR` `:55`、`cleanup_old_logs()` `:60`、`append_log_file()` `:76`、`acquire_single_instance()` `:118`、`Bridge` `:160`、`ProjectItemDelegate` `:311`、`MainWindow` `:530`、`_load_config()` `:626`、`_save_config()` `:710`、`_run()` `:1137`、`refresh_projects()` `:1170`、`on_release()` `:1469`、`on_preview()` `:1529`、`run()` `:1692` |
 | `src/maa_core.py` | 纯业务核心：git 封装与进程树超时、版本计算与读写、发版事务、commit 信息、流水线改写、图片/格式校验、Release 三通道、云端状态、镜像与网络模式 | `VERSION_RE` `:54`、`REF_KEYS` `:60`、`_run_tree()` `:108`、`_configured_proxy_keys()` `:141`、`git()` `:160`、`git_push()` `:213`、`find_projects()` `:288`、`project_status()` `:357`、`loads_relaxed()` `:458`、`_version_match()` `:531`、`_top_level_version_span()` `:582`、`read_version()` `:656`、`write_version()` `:665`、`calc_version()` `:686`、`release_tags()` `:720`、`remote_tags()` `:771`、`cloud_version_status()` `:807`、`build_commit_message()` `:930`、`push_project()` `:1055`、`release_project()` `:1098`、`resource_dirs()` `:1255`、`add_post_delay()` `:1420`、`collect_jumpback_refs()` `:1452`、`add_max_hit_jumpback()` `:1511`、`find_unused_images()` `:1573`、`validate_interface()` `:1663`、`check_release_web()` `:1805`、`check_release()` `:1887`、`preview_project()` `:2012`、`validate_token(token, use_proxy, timeout)`（GET api.github.com/user + Bearer；空令牌不发请求返回 ok=False；200 → 有效（账号 x）；401 → 无效过期；403 → 拒绝/权限不足；其它 HTTP / 网络异常 → ok=None 无法确认） |
 | `src/secure_store.py` | Token 的 Windows DPAPI 加密/解密（`dpapi:v1:<base64>`，`UI_FORBIDDEN`） | `PREFIX` `:13`、`protect()` / `unprotect()` |
@@ -125,10 +126,14 @@ find_projects(root, depth, exclude) → 每个子目录为一个项目（root �
 ## 8. 怎么验证
 
 ```bat
+python verify_smoke.py
+python check_docs.py
 python -m py_compile src/*.py
 cd src
 build.bat
 ```
+
+- 常驻回归脚本：仓库根 `verify_smoke.py`（ruff F/B/E9 + 文档一致性 + 版本推算 / JSONC / 诊断包纯逻辑）与 `check_docs.py`（README / PROJECT / update 交叉引用、最新条目日期、本地链接）。
 
 - 关键冒烟清单（原 §10）：14 个项目能列出且默认全选；单击/双击勾选只切换一次；**生成结果预览前后逐文件哈希一致（只读）**；设置 0.5 s 内写 `config.json`、重启恢复；最大化→关闭→重启仍最大化；Token 落盘仅 `token_enc`；单实例再启动唤起旧窗口。
 - 回归手法：临时 git 仓库（含裸仓库远端）覆盖发版事务/补推/预检/失败回滚；14 个真实项目只读预览对比哈希；`check_release` 三通道用 mock 注入异常；GUI 用离屏 `QT_QPA_PLATFORM=offscreen` 验证信号/配置/生命周期。
