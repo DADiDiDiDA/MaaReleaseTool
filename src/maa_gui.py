@@ -894,7 +894,7 @@ class MainWindow(QMainWindow):
         r3.addWidget(QLabel("GitHub Token"))
         self.ed_token = QLineEdit()
         self.ed_token.setEchoMode(QLineEdit.Password)
-        self.ed_token.setPlaceholderText("可选，检查 Release 用；留空则用 gh CLI（本机加密保存）")
+        self.ed_token.setPlaceholderText("可选，检查 Release / 发版前预检用；留空则用 gh CLI（本机加密保存）")
         r3.addWidget(self.ed_token, 1)
         r3.addSpacing(6)
         r3.addWidget(QLabel("网络"))
@@ -1028,6 +1028,8 @@ class MainWindow(QMainWindow):
         rv.addWidget(self._section("① 同步 / 发版"))
         add_action("推送云端（提交 + push）", self.on_push, "primary")
         add_action("同步发版（仅发有新提交的）", self.on_release, "primary")
+        add_action("预演发版（只演不写）", self.on_release_dry, "soft",
+                   "完整走一遍发版检查（提交/版本号/tag/推送计划），但不改任何文件、不推送")
         self.ck_min_one = QCheckBox("版本号必须 ≥ 1（小于则改为 1.0.0）")
         self.ck_min_one.setChecked(True)
         self.ck_min_one.toggled.connect(self._schedule_save)
@@ -1039,6 +1041,8 @@ class MainWindow(QMainWindow):
         add_action("JumpBack+第二次 加 max_hit", self.on_max_hit)
 
         rv.addWidget(self._section("③ 检查 / 校验（只读）"))
+        add_action("检查令牌", self.on_check_token, "ghost",
+                   "只读校验已填写的 GitHub Token 是否有效（发版前也会自动预检）")
         add_action("检查未使用图片", self.on_unused_images)
         add_action("核对代码格式", self.on_validate, "ghost", "核对 interface.json 与 pipeline JSON 的语法、结构、版本号格式和节点引用")
         rv.addStretch(1)
@@ -1524,10 +1528,22 @@ class MainWindow(QMainWindow):
             return
         mode = self._net_mode()
         min_one = self.ck_min_one.isChecked()
+        token = self.ed_token.text().strip() or None
+        use_proxy = self._use_proxy()
         self._show_output(1)
 
         def job():
             self.log(f"\n===== 同步发版：{len(repos)} 个项目（版本≥1={min_one}）=====")
+            # 发布前预检令牌：填了令牌但无效/过期时立刻中止，避免改完仓库才发现推不上去
+            if token:
+                v = C.validate_token(token, use_proxy=use_proxy)
+                if v.get("ok") is False:
+                    self.log(f"❌ 令牌预检失败：{v.get('message')}；已中止发版（未提交任何改动）")
+                    return
+                if v.get("ok") is None:
+                    self.log(f"⚠ 令牌预检：{v.get('message')}（继续发版，若推送失败请检查令牌与网络）")
+                else:
+                    self.log(f"✅ 令牌预检：{v.get('message')}")
             ok = skip = err = 0
             for p in repos:
                 self.log(f"▶ {p.name}")
@@ -1544,6 +1560,57 @@ class MainWindow(QMainWindow):
                 self.log("提示：可点「刷新项目」更新版本与列表状态。")
 
         self._run("同步发版…", job)
+
+    def on_release_dry(self):
+        """预演发版：完整走一遍只读检查，不写文件 / 不提交 / 不打 tag / 不推送。"""
+        repos = self._require()
+        if not repos:
+            return
+        mode = self._net_mode()
+        min_one = self.ck_min_one.isChecked()
+        self._show_output(1)
+
+        def job():
+            self.log(f"\n===== 预演发版（只演不写）：{len(repos)} 个项目（版本≥1={min_one}）=====")
+            can = skip = err = 0
+            for p in repos:
+                self.log(f"▶ {p.name}")
+                try:
+                    status, detail = C.release_project(
+                        p, min_one=min_one, log=self.log, push_mode=mode, dry=True)
+                except Exception as e:
+                    self.log(f"   ❌ {e}")
+                    status, detail = "error", str(e)
+                if status == "dry":
+                    can += 1
+                    self.log(f"   ✅ 预演通过，实际发版将得到：{detail}")
+                elif status == "skip":
+                    skip += 1
+                else:
+                    err += 1
+                    if detail:
+                        self.log(f"   ❌ {detail}")
+            self.log(f"\n预演完成：可发版 {can}，跳过 {skip}，预检失败 {err}，"
+                     f"共 {len(repos)} 个项目（未修改任何文件、未提交、未打 tag、未推送）")
+
+        self._run("预演发版…", job)
+
+    def on_check_token(self):
+        """只读校验已填写的 GitHub Token。"""
+        token = self.ed_token.text().strip()
+        use_proxy = self._use_proxy()
+        self._show_output(1)
+
+        def job():
+            self.log("\n===== 检查令牌（只读）=====")
+            if not token:
+                self.log("未填写令牌：留空时「检查 Release」走 gh CLI / 网页通道，发版不受影响")
+                return
+            v = C.validate_token(token, use_proxy=use_proxy)
+            icon = {True: "✅", False: "❌"}.get(v.get("ok"), "⚠")
+            self.log(f"{icon} {v.get('message')}")
+
+        self._run("检查令牌…", job)
 
     def on_check_release(self):
         repos = self._require()

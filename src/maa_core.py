@@ -2004,6 +2004,42 @@ def check_release(repo, token=None, use_proxy=None, allow_web=True):
 
 
 # ---------------------------------------------------------------------------
+# 令牌预检（只读 GET /user，确认 GitHub Token 可用）
+# ---------------------------------------------------------------------------
+
+def validate_token(token, use_proxy=None, timeout=API_TIMEOUT):
+    """校验 GitHub Token 是否有效（只读请求 /user，不写任何东西）。
+
+    返回 dict：{"ok": True / False / None, "message": str}
+      ok=True  令牌有效（message 里带登录名）
+      ok=False 令牌无效 / 过期 / 被拒（401 / 403）或未填写
+      ok=None  网络等异常，无法下结论（调用方应提示但不必阻断）
+    """
+    tok = str(token or "").strip()
+    if not tok:
+        return {"ok": False, "message": "未填写令牌"}
+    req = urllib.request.Request("https://api.github.com/user")
+    req.add_header("User-Agent", "maa-release-tool")
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("Authorization", f"Bearer {tok}")
+    try:
+        with _http_opener(use_proxy).open(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8") or "{}")
+        login = data.get("login") if isinstance(data, dict) else None
+        return {"ok": True, "message": ("有效（账号 %s）" % login) if login else "有效"}
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            return {"ok": False,
+                    "message": "令牌无效或已过期（HTTP 401），请重新生成并粘贴"}
+        if e.code == 403:
+            return {"ok": False, "message": "令牌被拒绝或权限不足（HTTP 403）"}
+        return {"ok": None,
+                "message": f"GitHub 返回 HTTP {e.code}，无法确认令牌有效性"}
+    except Exception as e:
+        return {"ok": None, "message": f"网络异常，无法校验令牌：{e}"}
+
+
+# ---------------------------------------------------------------------------
 # 结果预览（只读，不写任何文件）
 # ---------------------------------------------------------------------------
 
