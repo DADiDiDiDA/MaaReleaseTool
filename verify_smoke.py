@@ -113,6 +113,64 @@ def smoke_diag_collect():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def smoke_init_first_release():
+    import maa_core as C
+    tmp = tempfile.mkdtemp(prefix="maa_init_")
+    orig_remote_tags = C.remote_tags
+    try:
+        repo = os.path.join(tmp, "proj")
+        os.makedirs(os.path.join(repo, "assets"))
+        with open(os.path.join(repo, "assets", "interface.json"), "w", encoding="utf-8") as f:
+            f.write('{\n    "name": "Etheria",\n    "version": "1.0.0"\n}\n')
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        subprocess.run(["git", "-C", repo, "config", "user.email", "t@example.com"], check=True)
+        subprocess.run(["git", "-C", repo, "config", "user.name", "t"], check=True)
+        subprocess.run(["git", "-C", repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "init"], check=True)
+        for t in ("v0.0.5", "v1.0.7"):
+            subprocess.run(["git", "-C", repo, "tag", t], check=True)
+
+        # 1) 远端无 tag → 清理本地遗留 tag，不改版本号
+        C.remote_tags = lambda r, timeout=12, mode="auto": []
+        info = C.init_first_release(repo)
+        if not (info["ok"] and info["changed"] and len(info["cleaned_tags"]) == 2):
+            raise AssertionError("远端无 tag 应清理本地遗留 tag：%s" % info)
+        left = subprocess.run(["git", "-C", repo, "tag", "--list", "v*"],
+                              capture_output=True, text=True).stdout.strip()
+        if left:
+            raise AssertionError("遗留 tag 未清干净：%r" % left)
+        if C.read_version(repo) != "1.0.0":
+            raise AssertionError("首次发版清理 tag 不应改版本号")
+
+        # 2) 远端已有 v1.0.7，本地 1.0.0 落后 → 对齐版本号
+        C.remote_tags = lambda r, timeout=12, mode="auto": ["v1.0.7"]
+        info = C.init_first_release(repo)
+        if not (info["ok"] and info["version_to"] == "1.0.7"
+                and C.read_version(repo) == "1.0.7"):
+            raise AssertionError("落后版本应对齐到 1.0.7：%s" % info)
+        # 3) 已对齐 → 不重复改动
+        info = C.init_first_release(repo)
+        if not (info["ok"] and not info["changed"]):
+            raise AssertionError("版本已对齐应无需处理：%s" % info)
+        # 4) 远端查询失败 → 不改动
+        C.remote_tags = lambda r, timeout=12, mode="auto": None
+        info = C.init_first_release(repo)
+        if info["ok"] or info["changed"]:
+            raise AssertionError("远端查询失败不应改动：%s" % info)
+        # 5) dry 预演：只报告不删 tag
+        C.remote_tags = lambda r, timeout=12, mode="auto": []
+        subprocess.run(["git", "-C", repo, "tag", "v2.0.0"], check=True)
+        info = C.init_first_release(repo, dry=True)
+        if not (info["changed"] and info["cleaned_tags"] == ["v2.0.0"]):
+            raise AssertionError("dry 预演应报告待清理 tag：%s" % info)
+        if not subprocess.run(["git", "-C", repo, "tag", "--list", "v2.0.0"],
+                              capture_output=True, text=True).stdout.strip():
+            raise AssertionError("dry 模式不应真正删 tag")
+    finally:
+        C.remote_tags = orig_remote_tags
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> int:
     args = set(sys.argv[1:])
     print("== maa 发布器 一键回归冒烟 ==")
@@ -125,6 +183,7 @@ def main() -> int:
     check("JSONC 宽松解析", smoke_json_relaxed)
     check("诊断脱敏", smoke_diag_redact)
     check("诊断包导出", smoke_diag_collect)
+    check("初始化首次发版", smoke_init_first_release)
     if ERRORS:
         print("\n结果：%d 项失败" % len(ERRORS))
         return 1

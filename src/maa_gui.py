@@ -1077,6 +1077,8 @@ class MainWindow(QMainWindow):
         rv.addWidget(self._section("① 同步 / 发版"))
         add_action("发布前预检清单", self.on_preflight, "soft",
                    "只读检查：远端 / 分支 / 工作区 / 版本号递增 / tag 冲突 / interface，失败项红字标出")
+        add_action("初始化首次发版", self.on_init_first_release, "ghost",
+                   "处理历史遗留：远端无 tag 时清理本地遗留 v* tag；版本落后于远端最新 tag 时对齐 interface 版本（会改文件，需确认）")
         add_action("推送云端（提交 + push）", self.on_push, "primary")
         add_action("同步发版（仅发有新提交的）", self.on_release, "primary")
         self.btn_retry_release = add_action(
@@ -1763,6 +1765,44 @@ class MainWindow(QMainWindow):
             self.bridge.preflight.emit(self._render_preflight_html(infos, min_one))
 
         self._run("发布前预检…", job)
+
+    def on_init_first_release(self):
+        """初始化首次发版：清理远端不存在的本地遗留 tag / 对齐 interface 版本号。"""
+        repos = self._require()
+        if not repos:
+            return
+        mode = self._net_mode()
+        if not self._confirm(
+                "将对勾选的项目执行「初始化发版基线」：\n"
+                "· 远端没有任何 tag（首次发版）时，删除本地遗留的 v* tag（远端不存在）；\n"
+                "· 远端已有 tag 而 interface.json 版本落后时，把 version 对齐到远端最新 tag。\n\n"
+                "不会提交、不会推送、不动其它文件。继续？"):
+            return
+        self._show_output(1)
+
+        def job():
+            self.log(f"\n===== 初始化首次发版：{len(repos)} 个项目 =====")
+            done = skip = err = 0
+            for p in repos:
+                self.log(f"▶ {p.name}")
+                try:
+                    info = C.init_first_release(p, mode=mode, log=self.log)
+                except Exception as e:
+                    self.log(f"   ❌ 初始化失败：{e}")
+                    err += 1
+                    continue
+                if not info.get("ok"):
+                    self.log(f"   ❌ {info.get('message')}")
+                    err += 1
+                elif info.get("changed"):
+                    self.log(f"   ✅ {info.get('message')}")
+                    done += 1
+                else:
+                    self.log(f"   ⏭ {info.get('message')}")
+                    skip += 1
+            self.log(f"\n初始化完成：已处理 {done}，无需处理 {skip}，失败 {err}")
+
+        self._run("初始化首次发版…", job)
 
     def _render_preflight_html(self, infos, min_one=True):
         """把预检清单渲染成带颜色的富文本：失败红字加粗，提示橙色，通过正常色。"""

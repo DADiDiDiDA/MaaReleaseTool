@@ -2468,6 +2468,108 @@ def format_preflight(infos):
     return "\n".join(lines)
 
 
+def init_first_release(repo, mode="auto", dry=False, log=_noop):
+    """初始化发版基线：清理远端不存在的本地遗留 tag / 对齐 interface 版本号。
+
+    只解决两类会让发版预检失败的历史遗留问题，不提交、不推送、不动其它文件：
+      1. 远端没有任何 v* tag（首次发版），本地却带着从别处克隆来的 v* tag：
+         删除这些本地 tag——否则「新版本低于已发布」与「tag 冲突」两条预检
+         同时失败（典型如从旧仓库克隆出的新项目，interface.json 被重置为 1.0.0
+         而本地仍保留旧仓库的 v0.0.5–v1.0.7）；
+      2. 远端已有 tag，而本地 interface.json 的 version 低于远端最新 tag
+         （常见于手工打 tag 后未升版本、或迁移时版本被重置）：把 version
+         对齐为远端最新 tag 的版本号（保留后缀，写回原排版）。
+
+    返回 dict：ok / changed / dry / cleaned_tags / version_from / version_to /
+    remote_tags / message。远端查询失败（None）时 ok=False 且不改动任何东西。
+    """
+    repo = Path(repo)
+    out = {"ok": False, "changed": False, "dry": bool(dry), "cleaned_tags": [],
+           "version_from": None, "version_to": None, "remote_tags": None,
+           "message": ""}
+    rtags = remote_tags(repo, mode=mode)
+    if rtags is None:
+        out["message"] = "查询远端 tag 失败（网络或鉴权问题），未做任何改动"
+        return out
+    out["remote_tags"] = sorted(rtags)
+    try:
+        cur = read_version(repo)
+    except Exception as e:
+        out["message"] = f"读取 interface 版本失败：{e}"
+        return out
+    out["version_from"] = cur
+    cleaned = []
+    version_to = None
+
+    if not rtags:
+        # 1) 首次发版：远端没有 v* tag → 本地遗留的 v* tag 全部清掉
+        try:
+            r = git(repo, "tag", "--list", "v*")
+            local = [t.strip() for t in (r.stdout or "").splitlines() if t.strip()]
+        except Exception as e:
+            out["message"] = f"读取本地 tag 失败：{e}"
+            return out
+        for t in local:
+            if dry:
+                cleaned.append(t)
+                continue
+            try:
+                rr = git(repo, "tag", "-d", t)
+            except Exception as e:
+                log(f"   ⚠ 删除本地 tag {t} 异常：{e}")
+                continue
+            still = ""
+            try:
+                still = (git(repo, "tag", "--list", t).stdout or "").strip()
+            except Exception:
+                still = ""
+            if rr.returncode == 0 and not still:
+                cleaned.append(t)
+            else:
+                log(f"   ⚠ 删除本地 tag {t} 未成功（{still or rr.returncode}）")
+    else:
+        # 2) 远端已有 tag：本地版本低于远端最新 → 对齐
+        newest = None
+        for t in rtags:
+            ver = t[1:] if t.lower().startswith("v") else t
+            k = _version_sort_key(ver)
+            if k is None:
+                continue
+            if newest is None or k > newest[0]:
+                newest = (k, t, ver)
+        if newest is not None:
+            ck = _version_sort_key(cur)
+            if ck is not None and ck < newest[0]:
+                if not dry:
+                    try:
+                        write_version(repo, newest[2])
+                    except Exception as e:
+                        out["message"] = f"对齐 interface 版本失败：{e}"
+                        out["cleaned_tags"] = []
+                        return out
+                version_to = newest[2]
+        else:
+            log(f"   ⚠ {repo.name}：远端 tag 均无法解析为 x.y.z，跳过版本对齐")
+
+    out["cleaned_tags"] = cleaned
+    out["version_to"] = version_to
+    out["changed"] = bool(cleaned or version_to)
+    out["ok"] = True
+    parts = []
+    if cleaned:
+        shown = "、".join(cleaned[:8]) + (" …" if len(cleaned) > 8 else "")
+        parts.append(f"{'将清理' if dry else '已清理'}本地遗留 tag {len(cleaned)} 个（{shown}，远端不存在）")
+    if version_to:
+        parts.append(f"{'将把' if dry else '已把'} interface 版本 {cur} → {version_to}（对齐远端最新 tag）")
+    if parts:
+        out["message"] = "；".join(parts)
+    elif not rtags:
+        out["message"] = f"无需初始化：远端无 tag，本地也没有遗留 v* tag（当前版本 {cur}）"
+    else:
+        out["message"] = f"无需初始化：版本 {cur} 不低于远端最新 {newest[1] if newest else '（无有效 tag）'}"
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 发布说明草稿保存
 # ---------------------------------------------------------------------------

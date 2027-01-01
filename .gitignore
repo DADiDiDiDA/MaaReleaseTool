@@ -9,3 +9,5 @@ src/build/
 src/dist/
 src/MaaReleaseTool.spec
 src/__pycache__/
+# 运行期数据
+release_history.json
