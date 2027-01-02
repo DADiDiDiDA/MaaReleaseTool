@@ -4,10 +4,16 @@
 以核查轮次与日期迭代；每轮的完整技术细节见 [README.md](README.md) 对应章节，
 架构与硬约束见 [PROJECT.md](PROJECT.md)。
 
-- 当前状态：全量审计（无版本变更）+ 发布前预检清单 + 发版失败项重试 + 草稿落盘 + 统一诊断已实现（2026-12-31）；项目列表与右侧操作区窄宽自适应已实现（2027-01-01）；**初始化首次发版（清理本地遗留 tag / 对齐 interface 版本）已实现（2027-01-01）**；此前已有发版历史留痕 + 发布说明草稿生成
+- 当前状态：必须管理员运行 + 错误处理完善（2027-01-02）；全量审计（无版本变更）+ 发布前预检清单 + 发版失败项重试 + 草稿落盘 + 统一诊断已实现（2026-12-31）；项目列表与右侧操作区窄宽自适应
 
 > **给 AI 的阅读提示**：本文件是变更索引，具体实现细节以 README 对应轮次章节与代码为准。
 > 硬约束（预演严格只读、发版事务性、不 `reset --hard` 等）见 PROJECT.md §4。
+
+## 2027-01-02：必须管理员运行 + 错误处理完善
+
+- **必须管理员运行**：`src/MaaReleaseTool.spec` 加 `uac_admin=True`（exe 清单 `requireAdministrator`，启动弹 UAC，拒绝无法运行）；`src/diag.py` 新增 `is_admin()` / `elevation_command()`（`ENTRY_SCRIPT="main.py"`）/ `relaunch_as_admin()`；`src/maa_gui.py` 新增 `_ensure_admin()` 并在 `run()` 最前执行——源码方式未提权时用 `ShellExecuteW("runas")` 以管理员身份重启自己（`--elevated-retry` 防循环，拒绝 UAC 或提权失败退出码 5 并弹窗）；`src/main.py` 改为调用 `maa_gui.run_guarded()`。
+- **错误处理完善**：`diag.write_crash_text()` 统一写 `logs/crash.log`（1MB 轮转）；新增 `diag.install_thread_hooks()`（`threading.excepthook` + `sys.unraisablehook`，幂等且链住已有钩子），`run()` 启动时安装；`run_guarded()` 捕获启动/运行异常写 crash.log 并弹窗后退出码 1（`main.py` 与直接跑 `maa_gui.py` 两条入口都走它）。
+- **验证**：新增仓库根 `verify_admin_20270102.py` 全过；`verify_smoke.py`、`check_docs.py`、ruff 通过；重新打包部署 `MaaReleaseTool.exe` + `_internal/`（旧版移入回收站）。
 
 ## 2027-01-01：初始化首次发版 + README 修正
 

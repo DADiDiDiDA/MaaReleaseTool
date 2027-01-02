@@ -14,7 +14,7 @@ if exist dist rmdir /s /q dist
 if exist MaaReleaseTool.spec del /q MaaReleaseTool.spec
 
 echo === 开始打包（onedir 目录分发）===
-"%PY%" -m PyInstaller --noconfirm --clean --windowed --noupx ^
+"%PY%" -m PyInstaller --noconfirm --clean --windowed --noupx --uac-admin ^
   --contents-directory _internal ^
   --name MaaReleaseTool ^
   --icon app.ico ^

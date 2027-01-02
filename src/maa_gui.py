@@ -2144,8 +2144,63 @@ class MainWindow(QMainWindow):
         self._run("镜像测速…", job)
 
 
+ELEVATE_RETRY_ARG = "--elevated-retry"   # 提权重启后带回的防循环标记（不对外公开）
+
+
+def _show_error_box(text: str, title: str = "") -> None:
+    """无主窗口时的系统错误弹框（测试可替换为 no-op）。"""
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0, str(text), title or WINDOW_TITLE, 0x10)
+    except Exception:
+        pass
+
+
+def _ensure_admin():
+    """程序必须管理员运行——未提权时自动请求以管理员身份重启自己。
+
+    打包版由 exe 清单（spec 的 uac_admin=True）强制 UAC 提权，这里直接返回 None；
+    源码方式用 ShellExecuteW("runas") 拉起管理员实例并让当前进程退出（返回 0）；
+    用户拒绝 UAC 或提权失败返回 5。返回 None 表示已是管理员、继续启动。"""
+    if os.name != "nt":
+        return None
+    argv = list(sys.argv[1:])
+    if ELEVATE_RETRY_ARG in argv:
+        sys.argv = [sys.argv[0]] + [a for a in argv if a != ELEVATE_RETRY_ARG]
+    try:
+        if diag.is_admin():
+            return None
+    except Exception:
+        return None
+    if ELEVATE_RETRY_ARG in argv:
+        msg = ("本程序必须以管理员身份运行，但当前仍未取得管理员权限（UAC 被拒绝，"
+               "或当前账户不是管理员）。请右键程序选择「以管理员身份运行」。")
+        print(msg, file=sys.stderr)
+        _show_error_box(msg)
+        return 5
+    try:
+        ok, err = diag.relaunch_as_admin(argv + [ELEVATE_RETRY_ARG])
+    except Exception as e:
+        ok, err = False, str(e)
+    if ok:
+        return 0
+    msg = ("本程序必须以管理员身份运行，自动请求管理员权限失败：%s。"
+           "请右键程序选择「以管理员身份运行」。" % (err or "未知原因"))
+    print(msg, file=sys.stderr)
+    _show_error_box(msg)
+    return 5
+
+
 def run():
+    # 必须管理员运行——未提权自动以管理员身份重启，当前进程退出
+    admin_rc = _ensure_admin()
+    if admin_rc is not None:
+        raise SystemExit(admin_rc)
     diag.install_crash_hook()
+    try:
+        diag.install_thread_hooks("ui")
+    except Exception:
+        pass
     app = QApplication.instance() or QApplication([])
     app.setApplicationName(WINDOW_TITLE)
     ic = app_icon()
@@ -2170,5 +2225,23 @@ def run():
     app.exec()
 
 
+def run_guarded() -> None:
+    """入口兜底：启动/运行异常写 crash.log 并弹窗提示，退出码 1。"""
+    try:
+        run()
+    except SystemExit:
+        raise
+    except Exception as e:
+        try:
+            diag.write_crash_text("启动或运行失败", traceback.format_exc(), "ui")
+        except Exception:
+            pass
+        try:
+            _show_error_box("Maa 发布器启动或运行失败：%s\n\n详细信息见 logs\\crash.log" % e)
+        except Exception:
+            pass
+        raise SystemExit(1) from None
+
+
 if __name__ == "__main__":
-    run()
+    run_guarded()

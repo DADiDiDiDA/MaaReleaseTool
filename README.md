@@ -6,7 +6,7 @@
 界面为无边框亚克力窗口，标题栏明暗按钮可切换「跟随系统 / 浅色 / 深色」；跟随系统时系统切换深浅色会自动跟随并记住选择。
 
 - 位置：`D:\玩机工具\maa发布器`
-- 运行：双击 `MaaReleaseTool.exe`
+- 运行：双击 `MaaReleaseTool.exe`（**必须管理员运行**：v2027-01-02 起启动自动请求 UAC 提权，源码方式 `python src/main.py` 会自动以管理员身份重启自己）
 - 设计说明（给维护者）：见 [PROJECT.md](PROJECT.md)
 - 更新记录（按轮次）：见 [update.md](update.md)
 
