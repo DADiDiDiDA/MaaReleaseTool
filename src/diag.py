@@ -115,6 +115,37 @@ def write_crash_text(label: str, text: str, component: str = "") -> None:
         pass
 
 
+def crash_recent(max_age_sec: float = 86400.0) -> str:
+    """最近一段时间 crash.log 有新异常则返回提示摘要，否则返回空串（2027-01-02）。
+
+    只读不写；供启动后延迟几秒写进运行日志——异常多发生在上一次会话，
+    靠用户自己翻日志才能发现，等于没有发现。摘要带最后一条记录的标题行
+    （===== 时间戳 =====）与文件位置。"""
+    try:
+        path = os.path.join(log_dir(), "crash.log")
+        st = os.stat(path)
+        if time.time() - st.st_mtime > max_age_sec or st.st_size <= 0:
+            return ""
+        tail = ""
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            f.seek(max(0, st.st_size - 2048))
+            tail = f.read()
+        last = ""
+        for ln in reversed(tail.splitlines()):
+            ln = ln.strip()
+            if ln:
+                last = ln
+                break
+        if len(last) > 200:
+            last = last[:200] + "…"
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))
+        return "最后记录 %s：%s（详见 %s）" % (when, last or "未知异常", path)
+    except OSError:
+        return ""
+    except Exception:
+        return ""
+
+
 def install_thread_hooks(component: str = "") -> None:
     """后台线程未捕获异常与 unraisable 异常也写入 crash.log（幂等，链住已有钩子）。"""
     if getattr(sys, "_diag_thread_hooks", False):

@@ -2222,6 +2222,17 @@ def run():
     w.show()
     if w._start_maximized:
         QTimer.singleShot(0, w.showMaximized)
+
+    # 2027-01-02（增强轮）：启动后延迟检测 crash.log 近期异常，写进运行日志
+    def _startup_crash_hint():
+        try:
+            hint = diag.crash_recent()
+            if hint:
+                w.log("⚠ 检测到异常记录 · " + hint)
+        except Exception:
+            pass
+    QTimer.singleShot(2500, _startup_crash_hint)
+
     app.exec()
 
 
